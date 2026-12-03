@@ -89,7 +89,8 @@ def test_build_fails_listing_all_problems():
     assert "mood #1" in msg and "mood #2" in msg
 
 
-def test_build_mood_playlist():
+def test_build_mood_playlist(monkeypatch):
+    monkeypatch.setattr(pl, "soundalike_groups", lambda embs: [])
     embs = {f"{i}.mp3": _emb([1, i * 0.01]) for i in range(6)}
     embs["far.mp3"] = _emb([-1, 0.5])
     moods = [Mood("calm", ["0.mp3", "1.mp3", "2.mp3"], None)]
@@ -128,4 +129,36 @@ def test_sound_group_without_matching_hash_fails():
     embs = _two_clusters()
     names = {"sound-1": {"name": "G", "line": "x", "members_hash": "deadbeef0000"}}
     with pytest.raises(ValueError, match="members_hash"):
+        pl.build_playlists(embs, [], names)
+
+
+def test_push_mkdir_failure_includes_stderr():
+    err = subprocess.CalledProcessError(1, "adb", stderr="device unauthorized\n")
+    with mock.patch("mc.playlists.subprocess.run", side_effect=err):
+        with pytest.raises(RuntimeError, match="device unauthorized"):
+            pl.push({"a.m3u8": "x"})
+
+
+def test_foreign_collision_leaves_owned_files_untouched(tmp_path):
+    pl.write_all_local({"old": ["1.mp3"]}, tmp_path)
+    (tmp_path / "new.m3u8").write_text("foreign")
+    with pytest.raises(FileExistsError):
+        pl.write_all_local({"new": ["2.mp3"]}, tmp_path)
+    assert (tmp_path / "old.m3u8").exists()
+    assert (tmp_path / ".mc-owned").read_text().split() == ["old.m3u8"]
+    assert (tmp_path / "new.m3u8").read_text() == "foreign"
+
+
+def test_malformed_tsv_row_fails(tmp_path):
+    p = tmp_path / "m.tsv"
+    p.write_text("filename\tdataless\tphone_path\na.mp3\t0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="line 2"):
+        pl.phone_paths(p)
+
+
+def test_duplicate_members_hash_fails():
+    embs = _two_clusters()
+    names = {"sound-1": {"name": "A", "line": "x", "members_hash": "abc"},
+             "sound-2": {"name": "B", "line": "x", "members_hash": "abc"}}
+    with pytest.raises(ValueError, match="sound-1, sound-2"):
         pl.build_playlists(embs, [], names)

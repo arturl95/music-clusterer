@@ -5,13 +5,14 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
+from mc import config
 from mc.discover import members_hash
 from mc.moods import MIN_SEEDS, Mood, members, resolve_overlaps
 from mc.soundalike import soundalike_groups
 from mc.store import Embedding
 
 OWNED = ".mc-owned"
-PHONE_DIR = "/sdcard/Music/Playlists"
+PHONE_DIR = config.PHONE_PLAYLISTS_DIR
 
 
 def _nfc(s: str) -> str:
@@ -60,11 +61,15 @@ def write_all_local(playlists: dict[str, list[str]], dir: Path) -> list[str]:
             raise ValueError(f"playlists {fnames[fname]!r} and {name!r} map to the same file {fname!r}")
         fnames[fname] = name
     dir.mkdir(exist_ok=True)
-    for fname in _owned(dir):
-        target = dir / fname
-        if target.parent != dir:
+    owned = _owned(dir)
+    for fname in owned:
+        if Path(fname).name != fname:
             raise ValueError(f"{OWNED} entry {fname!r} is not a plain filename")
-        target.unlink(missing_ok=True)
+    for fname, name in fnames.items():
+        if (dir / fname).exists() and fname not in owned:
+            raise FileExistsError(f"{dir / fname} (playlist {name!r}) exists and is not owned by the tool")
+    for fname in owned:
+        (dir / fname).unlink(missing_ok=True)
     (dir / OWNED).write_text("", encoding="utf-8")
     return [write_local(name, files, dir) for name, files in playlists.items()]
 
@@ -77,7 +82,9 @@ def phone_paths(matches_tsv: Path) -> dict[str, str]:
             if reader.fieldnames is None or col not in reader.fieldnames:
                 raise ValueError(f"{matches_tsv}: missing column {col!r}")
         out: dict[str, str] = {}
-        for row in reader:
+        for lineno, row in enumerate(reader, 2):
+            if None in row or any(v is None for v in row.values()):
+                raise ValueError(f"{matches_tsv}: line {lineno} is malformed (wrong number of fields)")
             path = row["phone_path"]
             if not path:
                 continue
@@ -102,18 +109,21 @@ def write_phone(name: str, files: list[str], phone_map: dict[str, str]) -> tuple
     return _m3u8(lines), missing
 
 
+def _adb(*args: str) -> None:
+    try:
+        subprocess.run(["adb", *args], check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(f"adb {' '.join(args[:2])} failed: {(e.stderr or '').strip()}") from e
+
+
 def push(files: dict[str, str]) -> None:
     """files: playlist filename -> m3u8 text. Pushes each into the phone's Playlists folder."""
-    subprocess.run(["adb", "shell", "mkdir", "-p", PHONE_DIR], check=True, capture_output=True, text=True)
+    _adb("shell", "mkdir", "-p", PHONE_DIR)
     with tempfile.TemporaryDirectory() as tmp:
         for fname, text in files.items():
             local = Path(tmp) / fname
             local.write_text(text, encoding="utf-8")
-            try:
-                subprocess.run(["adb", "push", str(local), f"{PHONE_DIR}/{fname}"],
-                               check=True, capture_output=True, text=True)
-            except subprocess.CalledProcessError as e:
-                raise RuntimeError(f"adb push {fname!r} failed: {e.stderr.strip()}") from e
+            _adb("push", str(local), f"{PHONE_DIR}/{fname}")
 
 
 def build_playlists(embs: dict[str, Embedding], moods: list[Mood],
@@ -128,10 +138,15 @@ def build_playlists(embs: dict[str, Embedding], moods: list[Mood],
     style_vecs = {f: e.style for f, e in embs.items()}
     groups = soundalike_groups(style_vecs)
     by_hash: dict[str, str] = {}
+    hash_ids: dict[str, list[str]] = {}
     for key, entry in names.items():
         if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip() \
                 and isinstance(entry.get("members_hash"), str):
             by_hash[entry["members_hash"]] = entry["name"]
+            hash_ids.setdefault(entry["members_hash"], []).append(key)
+    for h, ids in hash_ids.items():
+        if len(ids) > 1:
+            problems.append(f"names.json ids {', '.join(ids)} share members_hash {h}")
     group_names = {}
     for n, group in enumerate(groups, 1):
         h = members_hash(group)

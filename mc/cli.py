@@ -3,8 +3,8 @@ import subprocess
 import sys
 
 from mc import config, library
-from mc.discover import discover
 from mc import playlists as pl
+from mc.discover import discover
 from mc.moods import load_moods
 from mc.review import render_review
 

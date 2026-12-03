@@ -31,6 +31,7 @@ def env(name: str) -> str:
         return values[name]
     raise KeyError(f"Environment variable {name} is not set (checked os.environ and {REPO / '.env'})")
 
+
 MOODS_FILE = REPO / "moods.yaml"
 NAMES_FILE = DATA_DIR / "names.json"
 PLAYLISTS_DIR = LIBRARY / "Playlists"
