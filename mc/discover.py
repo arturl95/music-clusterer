@@ -139,7 +139,7 @@ def discover(embs: dict[str, Embedding], moods: list[Mood], out: Path, *,
     mood_groups = [g for g in soundalike_groups(mood_vecs) if novel(g)]
     for n, group in enumerate(mood_groups, 1):
         candidates.append(_candidate(f"mood-{n}", "mood", group, mood_vecs, descriptors, phrase_fn))
-    sound_groups = [g for g in soundalike_groups(style_vecs) if novel(g)]
+    sound_groups = soundalike_groups(style_vecs)
     for n, group in enumerate(sound_groups, 1):
         candidates.append(_candidate(f"sound-{n}", "soundalike", group, style_vecs, descriptors, phrase_fn))
 

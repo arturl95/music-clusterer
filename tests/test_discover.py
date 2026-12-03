@@ -48,8 +48,12 @@ def test_discover_drops_overlapping_candidates(tmp_path):
     embs, desc = _data()
     seeds = [f"b0_{i}.mp3" for i in range(3)]
     cands = discover(embs, [Mood("m", seeds, None)], tmp_path / "c.json", descriptors=desc)
-    assert len(cands) == 4
-    assert all(not set(c["members"]) >= set(seeds) for c in cands)
+    moods_c = [c for c in cands if c["kind"] == "mood"]
+    assert len(moods_c) == 2
+    assert all(not set(c["members"]) >= set(seeds) for c in moods_c)
+    # a sound-alike group overlapping the mood is kept
+    assert len([c for c in cands if c["kind"] == "soundalike"]) == 3
+    assert any(set(c["members"]) >= set(seeds) for c in cands if c["kind"] == "soundalike")
 
 
 def test_discover_examples_are_central(tmp_path):
