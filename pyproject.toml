@@ -2,7 +2,10 @@
 name = "music-clusterer"
 version = "2.0.0"
 requires-python = ">=3.11,<3.12"
-dependencies = ["mutagen", "pytest"]
+dependencies = ["mutagen", "numpy"]
+
+[dependency-groups]
+dev = ["pytest"]
 
 [project.scripts]
 mc = "mc.cli:main"
