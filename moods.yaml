@@ -1,0 +1,19 @@
+# Seeded moods. Each seed is an exact library filename (some contain double spaces).
+# A mood needs at least 3 seeds before it becomes a playlist; discovery proposes
+# extra seeds for the ones that have fewer.
+- name: Intimate
+  seeds:
+    - "Kid Cudi - Balmain Jeans (feat. Raphael Saadiq) (Satellite Flight).mp3"
+    - "Nicone & Sascha Braemer Ft. Narra - Caje (Album Edit).mp3"
+- name: Aimless night drive
+  seeds:
+    - "Another Chance - Bob Bradley _ Matt Sanchez _ Sarah Wassall (Lyrics in description).mp3"
+    - "Vanic x Tove Styrke - Borderline.mp3"
+    - "Vanic X Machineheart - Circles.mp3"
+- name: Serene
+  seeds:
+    - "Vangelis - La petite fille de la mer.mp3"
+    - "Ian Storm & Ron van den Beuken - Clocks.mp3"
+- name: null
+  seeds:
+    - "Betta Lemme - Bambola (Merk  Kremont Remix).mp3"
