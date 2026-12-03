@@ -1,0 +1,146 @@
+import unicodedata
+from dataclasses import dataclass
+from itertools import combinations
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+MIN_SEEDS = 3
+
+
+class OverlapError(Exception):
+    def __init__(self, pair: tuple[str, str], detail: str = ""):
+        self.pair = pair
+        msg = f"moods {pair[0]!r} and {pair[1]!r} cannot be separated"
+        super().__init__(f"{msg}: {detail}" if detail else msg)
+
+
+@dataclass
+class Mood:
+    name: str | None
+    seeds: list[str]
+    description: str | None
+
+
+def _nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s)
+
+
+def load_moods(path: Path, library_files: set[str]) -> list[Mood]:
+    """Load moods; every seed must match exactly one library file after NFC."""
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        if "moods" not in data:
+            raise ValueError(f"{path}: mapping form needs a 'moods' key")
+        data = data["moods"]
+    if not isinstance(data, list):
+        raise ValueError(f"{path}: expected a list of moods")
+    by_nfc: dict[str, list[str]] = {}
+    for f in library_files:
+        by_nfc.setdefault(_nfc(f), []).append(f)
+    moods = []
+    for i, entry in enumerate(data):
+        if not isinstance(entry, dict) or not isinstance(entry.get("seeds"), list):
+            raise ValueError(f"{path}: mood #{i + 1} needs a 'seeds' list")
+        seeds = []
+        for raw in entry["seeds"]:
+            seed = _nfc(str(raw))
+            matches = by_nfc.get(seed, [])
+            if not matches:
+                raise ValueError(f"seed not in library: {seed!r}")
+            if len(matches) > 1:
+                raise ValueError(f"seed matches {len(matches)} library files: {seed!r}")
+            if seed in seeds:
+                raise ValueError(f"seed listed twice in one mood: {seed!r}")
+            seeds.append(seed)
+        moods.append(Mood(entry.get("name"), seeds, entry.get("description")))
+    return moods
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    v = np.asarray(v, dtype=np.float64)
+    n = np.linalg.norm(v)
+    if n == 0:
+        raise ValueError("zero-length embedding")
+    return v / n
+
+
+def _seed_vectors(mood: Mood, embs: dict[str, np.ndarray]) -> np.ndarray:
+    if len(mood.seeds) < MIN_SEEDS:
+        raise ValueError(f"mood {mood.name!r} has {len(mood.seeds)} seeds; needs at least {MIN_SEEDS} seeds")
+    for s in mood.seeds:
+        if s not in embs:
+            raise KeyError(f"seed has no embedding: {s!r}")
+    return np.stack([_unit(embs[s]) for s in mood.seeds])
+
+
+def _centroid(vectors: np.ndarray) -> np.ndarray:
+    return _unit(vectors.mean(axis=0))
+
+
+def threshold(mood: Mood, embs: dict[str, np.ndarray]) -> float:
+    """Lowest cosine similarity any seed has to the centroid of the other seeds."""
+    vecs = _seed_vectors(mood, embs)
+    return min(
+        float(vecs[i] @ _centroid(np.delete(vecs, i, axis=0))) for i in range(len(vecs))
+    )
+
+
+def members(mood: Mood, embs: dict[str, np.ndarray], cap: int = 40) -> list[tuple[str, float]]:
+    """Seeds plus library songs at or above threshold(), by cosine to the seed centroid, best first, at most cap."""
+    vecs = _seed_vectors(mood, embs)
+    if len(mood.seeds) > cap:
+        raise ValueError(f"mood {mood.name!r} has {len(mood.seeds)} seeds, more than cap {cap}")
+    limit = threshold(mood, embs)
+    centroid = _centroid(vecs)
+    seeds = set(mood.seeds)
+    scored = [(name, float(_unit(v) @ centroid)) for name, v in embs.items()]
+    chosen = [(n, s) for n, s in scored if n in seeds or s >= limit]
+    chosen.sort(key=lambda t: (-t[1], t[0]))
+    kept_seeds = [t for t in chosen if t[0] in seeds]
+    others = [t for t in chosen if t[0] not in seeds][: cap - len(kept_seeds)]
+    return sorted(kept_seeds + others, key=lambda t: (-t[1], t[0]))
+
+
+def resolve_overlaps(
+    playlists: dict[str, list[tuple[str, float]]],
+    max_jaccard: float = 0.5,
+    seeds: dict[str, set[str]] | None = None,
+) -> tuple[dict[str, list[tuple[str, float]]], list[str]]:
+    """Give every song in several playlists to the playlist where its score is
+    highest. A seed stays in its own mood. Ties and seeds shared by two moods
+    raise OverlapError. Raises OverlapError if a pair is still above max_jaccard."""
+    seeds = seeds or {}
+    holders: dict[str, dict[str, float]] = {}
+    for mood, items in playlists.items():
+        for song, score in items:
+            holders.setdefault(song, {})[mood] = score
+    winner: dict[str, str] = {}
+    log: list[str] = []
+    for song, by_mood in holders.items():
+        if len(by_mood) == 1:
+            continue
+        owners = [m for m in by_mood if song in seeds.get(m, set())]
+        if len(owners) > 1:
+            raise OverlapError((owners[0], owners[1]), f"{song!r} is a seed of both")
+        if owners:
+            win = owners[0]
+        else:
+            ranked = sorted(by_mood.items(), key=lambda kv: -kv[1])
+            if ranked[0][1] == ranked[1][1]:
+                raise OverlapError((ranked[0][0], ranked[1][0]), f"{song!r} scores equally in both")
+            win = ranked[0][0]
+        winner[song] = win
+        losers = [m for m in by_mood if m != win]
+        log.append(f"{song}: {', '.join(losers)} -> {win}")
+    resolved = {
+        mood: [(s, sc) for s, sc in items if winner.get(s, mood) == mood]
+        for mood, items in playlists.items()
+    }
+    for a, b in combinations(resolved, 2):
+        sa, sb = {s for s, _ in resolved[a]}, {s for s, _ in resolved[b]}
+        union = sa | sb
+        if union and len(sa & sb) / len(union) > max_jaccard:
+            raise OverlapError((a, b))
+    return resolved, log
