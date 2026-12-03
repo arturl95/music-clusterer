@@ -107,7 +107,7 @@ def test_resolve_overlaps_reassigns():
     shared = [f"x{i}" for i in range(6)]
     a = [(s, 0.9 if i < 3 else 0.5) for i, s in enumerate(shared)] + [(f"a{i}", 0.7) for i in range(4)]
     b = [(s, 0.5 if i < 3 else 0.9) for i, s in enumerate(shared)] + [(f"b{i}", 0.7) for i in range(4)]
-    out, log = resolve_overlaps({"A": a, "B": b})
+    out, log = resolve_overlaps({"A": a, "B": b}, seeds={"A": set(), "B": set()})
     assert {n for n, _ in out["A"]} & {n for n, _ in out["B"]} == set()
     assert {n for n, _ in out["A"]} >= {"x0", "x1", "x2"}
     assert {n for n, _ in out["B"]} >= {"x3", "x4", "x5"}
@@ -117,7 +117,7 @@ def test_resolve_overlaps_reassigns():
 def test_resolve_overlaps_raises():
     pl = [(f"x{i}", 0.8) for i in range(5)]
     with pytest.raises(OverlapError) as e:
-        resolve_overlaps({"A": list(pl), "B": list(pl)})
+        resolve_overlaps({"A": list(pl), "B": list(pl)}, seeds={"A": set(), "B": set()})
     assert "A" in str(e.value) and "B" in str(e.value)
     assert e.value.pair == ("A", "B")
 
@@ -135,3 +135,8 @@ def test_resolve_overlaps_shared_seed_unresolvable():
     b = [("s", 0.8)]
     with pytest.raises(OverlapError):
         resolve_overlaps({"A": a, "B": b}, seeds={"A": {"s"}, "B": {"s"}})
+
+
+def test_resolve_overlaps_missing_seeds_entry_raises():
+    with pytest.raises(ValueError, match="'B'"):
+        resolve_overlaps({"A": [("s", 0.9)], "B": [("t", 0.8)]}, seeds={"A": set()})

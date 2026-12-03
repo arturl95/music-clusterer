@@ -105,13 +105,16 @@ def members(mood: Mood, embs: dict[str, np.ndarray], cap: int = 40) -> list[tupl
 
 def resolve_overlaps(
     playlists: dict[str, list[tuple[str, float]]],
+    *,
+    seeds: dict[str, set[str]],
     max_jaccard: float = 0.5,
-    seeds: dict[str, set[str]] | None = None,
 ) -> tuple[dict[str, list[tuple[str, float]]], list[str]]:
     """Give every song in several playlists to the playlist where its score is
     highest. A seed stays in its own mood. Ties and seeds shared by two moods
     raise OverlapError. Raises OverlapError if a pair is still above max_jaccard."""
-    seeds = seeds or {}
+    for mood in playlists:
+        if mood not in seeds:
+            raise ValueError(f"no seeds entry for mood {mood!r}")
     holders: dict[str, dict[str, float]] = {}
     for mood, items in playlists.items():
         for song, score in items:
@@ -121,7 +124,7 @@ def resolve_overlaps(
     for song, by_mood in holders.items():
         if len(by_mood) == 1:
             continue
-        owners = [m for m in by_mood if song in seeds.get(m, set())]
+        owners = [m for m in by_mood if song in seeds[m]]
         if len(owners) > 1:
             raise OverlapError((owners[0], owners[1]), f"{song!r} is a seed of both")
         if owners:
