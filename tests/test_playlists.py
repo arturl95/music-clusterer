@@ -95,3 +95,37 @@ def test_build_mood_playlist():
     moods = [Mood("calm", ["0.mp3", "1.mp3", "2.mp3"], None)]
     lists, log = pl.build_playlists(embs, moods, {})
     assert "far.mp3" not in lists["calm"] and {"0.mp3", "1.mp3", "2.mp3"} <= set(lists["calm"])
+
+
+def test_phone_copy_with_no_phone_paths_fails():
+    with pytest.raises(ValueError, match="'lonely'"):
+        pl.write_phone("lonely", ["a.mp3"], {})
+
+
+def _two_clusters():
+    rng = np.random.default_rng(0)
+    embs = {}
+    for c, base in (("a", [1, 0, 0]), ("b", [0, 1, 0])):
+        for i in range(6):
+            embs[f"{c}{i}.mp3"] = _emb(np.array(base) + rng.normal(0, 0.01, 3))
+    return embs
+
+
+def test_sound_group_named_by_members_hash():
+    from mc.discover import members_hash
+    from mc.soundalike import soundalike_groups
+    embs = _two_clusters()
+    groups = soundalike_groups({f: e.style for f, e in embs.items()})
+    assert len(groups) == 2
+    names = {f"sound-{9 - i}": {"name": f"G{i}", "line": "x", "members_hash": members_hash(g)}
+             for i, g in enumerate(groups)}
+    lists, _ = pl.build_playlists(embs, [], names)
+    for i, g in enumerate(groups):
+        assert set(lists[f"G{i}"]) == set(g)
+
+
+def test_sound_group_without_matching_hash_fails():
+    embs = _two_clusters()
+    names = {"sound-1": {"name": "G", "line": "x", "members_hash": "deadbeef0000"}}
+    with pytest.raises(ValueError, match="members_hash"):
+        pl.build_playlists(embs, [], names)

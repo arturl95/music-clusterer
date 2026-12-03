@@ -5,6 +5,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
+from mc.discover import members_hash
 from mc.moods import MIN_SEEDS, Mood, members, resolve_overlaps
 from mc.soundalike import soundalike_groups
 from mc.store import Embedding
@@ -96,6 +97,8 @@ def write_phone(name: str, files: list[str], phone_map: dict[str, str]) -> tuple
             missing.append(f)
         else:
             lines.append(path)
+    if not lines:
+        raise ValueError(f"playlist {name!r}: none of its {len(files)} songs has a phone path")
     return _m3u8(lines), missing
 
 
@@ -124,13 +127,18 @@ def build_playlists(embs: dict[str, Embedding], moods: list[Mood],
             problems.append(f"mood #{i} has no name in moods.yaml")
     style_vecs = {f: e.style for f, e in embs.items()}
     groups = soundalike_groups(style_vecs)
+    by_hash: dict[str, str] = {}
+    for key, entry in names.items():
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip() \
+                and isinstance(entry.get("members_hash"), str):
+            by_hash[entry["members_hash"]] = entry["name"]
     group_names = {}
-    for n, _ in enumerate(groups, 1):
-        entry = names.get(f"sound-{n}")
-        if not (isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip()):
-            problems.append(f"sound-{n} has no name in names.json")
+    for n, group in enumerate(groups, 1):
+        h = members_hash(group)
+        if h not in by_hash:
+            problems.append(f"sound-alike group #{n} ({len(group)} songs, members_hash {h}) has no matching name in names.json")
         else:
-            group_names[n] = entry["name"]
+            group_names[n] = by_hash[h]
     if problems:
         raise ValueError("cannot build:\n  " + "\n  ".join(problems))
 
