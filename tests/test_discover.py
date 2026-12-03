@@ -3,30 +3,37 @@ import json
 import numpy as np
 import pytest
 
-from mc.discover import ATMOSPHERE_PHRASES, discover
+from mc.discover import ATMOSPHERE_PHRASES, discover, members_hash
 from mc.moods import Mood
 from mc.store import Embedding
 
+DIM = 32
+
 
 def _data():
+    """27 songs named s<style>m<mood>_<k>. Style blobs and mood blobs cut
+    across each other: every style blob holds all three mood blobs."""
     rng = np.random.default_rng(0)
-    dim = 32
     embs, desc = {}, {}
-    for b in range(3):
-        center = np.zeros(dim)
-        center[b * 10] = 10.0
-        for i in range(8):
-            v = center + rng.normal(0, 0.1, dim)
-            name = f"b{b}_{i}.mp3"
-            embs[name] = Embedding(v, v, v, {})
-            desc[name] = {"tempo": 100.0 + b, "mode": "major" if i % 2 else "minor",
-                          "energy": 0.5, "tags": ["rock", f"t{b}"]}
-    for i in range(20):
-        v = rng.normal(0, 5.0, dim)
-        name = f"noise_{i}.mp3"
-        embs[name] = Embedding(v, v, v, {})
-        desc[name] = {"tempo": 90.0, "mode": "minor", "energy": 0.1, "tags": []}
+    for sb in range(3):
+        for mb in range(3):
+            for k in range(3):
+                style = np.zeros(DIM)
+                style[sb * 10] = 10.0
+                mood = np.zeros(DIM)
+                mood[mb * 10 + 1] = 10.0
+                name = f"s{sb}m{mb}_{k}.mp3"
+                embs[name] = Embedding(
+                    style + rng.normal(0, 0.1, DIM), mood + rng.normal(0, 0.1, DIM),
+                    np.zeros(DIM) + 1.0, {},
+                )
+                desc[name] = {"tempo": 100.0 + sb, "mode": "major" if k % 2 else "minor",
+                              "energy": 0.5, "tags": ["rock", f"t{sb}"]}
     return embs, desc
+
+
+def _label(name: str, axis: str) -> str:
+    return name.split("_")[0][0:2] if axis == "style" else name.split("_")[0][2:]
 
 
 def test_discover_writes_both_kinds(tmp_path):
@@ -34,55 +41,73 @@ def test_discover_writes_both_kinds(tmp_path):
     out = tmp_path / "c.json"
     cands = discover(embs, [], out, descriptors=desc)
     assert json.loads(out.read_text()) == cands
-    ids = [c["id"] for c in cands]
-    assert ids == ["mood-1", "mood-2", "mood-3", "sound-1", "sound-2", "sound-3"]
-    assert {c["kind"] for c in cands} == {"mood", "soundalike"}
+    assert [c["id"] for c in cands] == ["mood-1", "mood-2", "mood-3", "sound-1", "sound-2", "sound-3"]
+    assert all(c["members_hash"] == members_hash(c["members"]) for c in cands)
     c = cands[0]
     assert c["phrases"] == []
     assert 0 < c["descriptors"]["major_share"] < 1
     assert c["descriptors"]["tags"][0] == "rock"
-    assert all(f.startswith("b2_") for f in c["examples"])
+
+
+def test_groups_follow_their_own_field(tmp_path):
+    embs, desc = _data()
+    cands = discover(embs, [], tmp_path / "c.json", descriptors=desc)
+    for c in cands:
+        axis = "mood" if c["id"].startswith("mood-") else "style"
+        assert len(c["members"]) == 9
+        assert len({_label(f, axis) for f in c["members"]}) == 1
+        # and it cuts across the other field
+        other = "style" if axis == "mood" else "mood"
+        assert len({_label(f, other) for f in c["members"]}) == 3
 
 
 def test_discover_drops_overlapping_candidates(tmp_path):
     embs, desc = _data()
-    seeds = [f"b0_{i}.mp3" for i in range(3)]
+    seeds = [f"s{sb}m0_0.mp3" for sb in range(3)]
     cands = discover(embs, [Mood("m", seeds, None)], tmp_path / "c.json", descriptors=desc)
     moods_c = [c for c in cands if c["kind"] == "mood"]
     assert len(moods_c) == 2
     assert all(not set(c["members"]) >= set(seeds) for c in moods_c)
-    # a sound-alike group overlapping the mood is kept
+    # sound-alike groups are never dropped
     assert len([c for c in cands if c["kind"] == "soundalike"]) == 3
-    assert any(set(c["members"]) >= set(seeds) for c in cands if c["kind"] == "soundalike")
+
+
+def test_soundalike_overlapping_mood_is_kept(tmp_path):
+    embs, desc = _data()
+    seeds = [f"s0m{mb}_0.mp3" for mb in range(3)]
+    cands = discover(embs, [Mood("m", seeds, None)], tmp_path / "c.json", descriptors=desc)
+    assert len([c for c in cands if c["kind"] == "soundalike"]) == 3
 
 
 def test_discover_examples_are_central(tmp_path):
     embs, desc = _data()
     cands = discover(embs, [], tmp_path / "c.json", descriptors=desc)
     for c in cands:
+        field = "mood" if c["kind"] == "mood" else "style"
         assert len(c["examples"]) == 5
-        vecs = {f: embs[f].mood / np.linalg.norm(embs[f].mood) for f in c["members"]}
+        vecs = {f: getattr(embs[f], field) / np.linalg.norm(getattr(embs[f], field))
+                for f in c["members"]}
         cen = np.mean(list(vecs.values()), axis=0)
         cen /= np.linalg.norm(cen)
-        ranked = sorted(c["members"], key=lambda f: -float(vecs[f] @ cen))
+        ranked = sorted(c["members"], key=lambda f: (-float(vecs[f] @ cen), f))
         assert c["examples"] == ranked[:5]
 
 
 def test_missing_descriptor_raises(tmp_path):
     embs, desc = _data()
-    del desc["noise_3.mp3"]
-    with pytest.raises(KeyError, match="noise_3.mp3"):
+    del desc["s1m1_1.mp3"]
+    with pytest.raises(KeyError, match="s1m1_1.mp3"):
         discover(embs, [], tmp_path / "c.json", descriptors=desc)
 
 
 def test_seed_suggestions_for_small_mood(tmp_path):
     embs, desc = _data()
-    mood = Mood("m", ["b1_0.mp3"], None)
+    mood = Mood("m", ["s0m1_0.mp3"], None)
     cands = discover(embs, [mood], tmp_path / "c.json", descriptors=desc)
     s = [c for c in cands if c["kind"] == "seed-suggestion"]
     assert [c["id"] for c in s] == ["seed-1-suggestions"]
-    assert "b1_0.mp3" not in s[0]["members"]
-    assert all(f.startswith("b1_") for f in s[0]["members"][:7])
+    assert "s0m1_0.mp3" not in s[0]["members"]
+    assert all(_label(f, "mood") == "m1" for f in s[0]["members"][:8])
 
 
 def test_phrase_fn(tmp_path):

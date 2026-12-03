@@ -1,3 +1,4 @@
+import hashlib
 import json
 from collections import Counter
 from itertools import combinations
@@ -72,6 +73,10 @@ def _centroid(unit: np.ndarray) -> np.ndarray:
     return c / norm
 
 
+def members_hash(files: list[str]) -> str:
+    return hashlib.sha1("\n".join(sorted(files)).encode("utf-8")).hexdigest()[:12]
+
+
 def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b)
 
@@ -108,6 +113,7 @@ def _candidate(cid: str, kind: str, files: list[str], vecs: dict[str, np.ndarray
         "id": cid,
         "kind": kind,
         "members": list(files),
+        "members_hash": members_hash(files),
         "examples": [files[i] for i in order[:N_EXAMPLES]],
         "coherence": _coherence(unit),
         "descriptors": _aggregate(files, descriptors),
