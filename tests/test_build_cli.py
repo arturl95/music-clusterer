@@ -16,8 +16,10 @@ SELECTIONS = {
 def stubbed(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_load_embeddings", lambda: ({}, []))
     monkeypatch.setattr(pl, "load_names", lambda p: {})
-    monkeypatch.setattr(pl, "build_playlists", lambda e, m, n: ({"A": ["a.mp3"]}, [], SELECTIONS))
+    monkeypatch.setattr(pl, "build_playlists", lambda e, m, n, c: ({"A": ["a.mp3"]}, [], SELECTIONS))
     monkeypatch.setattr(pl, "phone_paths", lambda p: {"a.mp3": "/sdcard/Music/a.mp3"})
+    (tmp_path / "candidates.json").write_text("[]")
+    monkeypatch.setattr(cli.config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(cli.config, "PLAYLISTS_DIR", tmp_path / "Playlists")
     calls = []
 

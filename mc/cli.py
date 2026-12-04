@@ -1,4 +1,5 @@
 import argparse
+import json
 import subprocess
 import sys
 import unicodedata
@@ -106,7 +107,9 @@ def cmd_review(args) -> int:
 
 def cmd_build(args) -> int:
     embs, moods = _load_embeddings()
-    playlists, log, selections = pl.build_playlists(embs, moods, pl.load_names(config.NAMES_FILE))
+    playlists, log, selections = pl.build_playlists(
+        embs, moods, pl.load_names(config.NAMES_FILE),
+        json.loads((config.DATA_DIR / "candidates.json").read_text(encoding="utf-8")))
     for name, sel in selections.items():
         print(f"mood {name}: {sel.describe()}")
     phone_map = pl.phone_paths(config.MATCHES_TSV)
@@ -116,7 +119,7 @@ def cmd_build(args) -> int:
         phone[pl.safe_filename(name)] = text
         missing_report += [f"{name}: {m}" for m in missing]
     for line in log:
-        print(f"reassigned: {line}")
+        print(f"note: {line}")
     for line in missing_report:
         print(f"no phone path: {line}")
     for name, files in playlists.items():

@@ -163,7 +163,7 @@ def test_build_fails_listing_all_problems():
     embs = {f"{i}.mp3": _emb([1, i * 0.01]) for i in range(6)}
     moods = [Mood(None, ["0.mp3"], None), Mood("ok", [], None)]
     with pytest.raises(ValueError) as e:
-        pl.build_playlists(embs, moods, {})
+        pl.build_playlists(embs, moods, {}, [])
     msg = str(e.value)
     assert "mood #1" in msg and "mood #2" in msg
 
@@ -173,7 +173,7 @@ def test_build_mood_playlist(monkeypatch):
     embs = {f"{i}.mp3": _emb([1, i * 0.01]) for i in range(6)}
     embs["far.mp3"] = _emb([-1, 0.5])
     moods = [Mood("calm", ["0.mp3", "1.mp3", "2.mp3"], None)]
-    lists, log, _ = pl.build_playlists(embs, moods, {})
+    lists, log, _ = pl.build_playlists(embs, moods, {}, [])
     assert "far.mp3" not in lists["calm"] and {"0.mp3", "1.mp3", "2.mp3"} <= set(lists["calm"])
 
 
@@ -199,7 +199,7 @@ def test_sound_group_named_by_members_hash():
     assert len(groups) == 2
     names = {f"sound-{9 - i}": {"name": f"G{i}", "line": "x", "members_hash": members_hash(g)}
              for i, g in enumerate(groups)}
-    lists, _, _ = pl.build_playlists(embs, [], names)
+    lists, _, _ = pl.build_playlists(embs, [], names, [])
     for i, g in enumerate(groups):
         assert set(lists[f"G{i}"]) == set(g)
 
@@ -208,7 +208,7 @@ def test_sound_group_without_matching_hash_fails():
     embs = _two_clusters()
     names = {"sound-1": {"name": "G", "line": "x", "members_hash": "deadbeef0000"}}
     with pytest.raises(ValueError, match="members_hash"):
-        pl.build_playlists(embs, [], names)
+        pl.build_playlists(embs, [], names, [])
 
 
 def test_foreign_collision_leaves_owned_files_untouched(tmp_path):
@@ -233,4 +233,61 @@ def test_duplicate_members_hash_fails():
     names = {"sound-1": {"name": "A", "line": "x", "members_hash": "abc"},
              "sound-2": {"name": "B", "line": "x", "members_hash": "abc"}}
     with pytest.raises(ValueError, match="sound-1, sound-2"):
-        pl.build_playlists(embs, [], names)
+        pl.build_playlists(embs, [], names, [])
+
+
+def _named_groups():
+    from mc.discover import members_hash
+    from mc.soundalike import soundalike_groups
+    embs = _two_clusters()
+    groups = soundalike_groups({f: e.style for f, e in embs.items()})
+    names = {f"sound-{i}": {"name": f"G{i}", "line": "x", "members_hash": members_hash(g)}
+             for i, g in enumerate(groups)}
+    return embs, groups, names
+
+
+def test_skip_removes_group():
+    embs, groups, names = _named_groups()
+    names["sound-0"]["skip"] = True
+    lists, _, _ = pl.build_playlists(embs, [], names, [])
+    assert "G0" not in lists and set(lists["G1"]) == set(groups[1])
+
+
+def test_skip_with_stale_hash_raises():
+    embs, _, names = _named_groups()
+    names["sound-0"]["skip"] = True
+    names["sound-0"]["members_hash"] = "deadbeef0000"
+    with pytest.raises(ValueError, match="sound-0.*stale"):
+        pl.build_playlists(embs, [], names, [])
+
+
+def _mood_cand(members, h="aaaaaaaaaaaa"):
+    return {"id": "mood-1", "kind": "mood", "members": members, "members_hash": h}
+
+
+def test_adopt_writes_playlist_capped():
+    embs, _, names = _named_groups()
+    members = [f"m{i}.mp3" for i in range(45)]
+    embs.update({m: _emb([0, 0, 1]) for m in members})
+    names["mood-1"] = {"name": "Adopted", "line": "x", "members_hash": "aaaaaaaaaaaa", "adopt": True}
+    lists, _, _ = pl.build_playlists(embs, [], names, [_mood_cand(members)])
+    assert lists["Adopted"] == members[:40]
+
+
+def test_adopt_with_stale_hash_raises():
+    embs, _, names = _named_groups()
+    names["mood-1"] = {"name": "Adopted", "line": "x", "members_hash": "bbbbbbbbbbbb", "adopt": True}
+    with pytest.raises(ValueError, match="mood-1.*stale"):
+        pl.build_playlists(embs, [], names, [_mood_cand(["a0.mp3"])])
+
+
+def test_adopted_mood_disjoint_from_seeded(monkeypatch):
+    monkeypatch.setattr(pl, "soundalike_groups", lambda embs: [])
+    embs = {f"{i}.mp3": _emb([1, i * 0.01]) for i in range(6)}
+    embs["x.mp3"] = _emb([0, 1])
+    moods = [Mood("calm", ["0.mp3", "1.mp3", "2.mp3"], None)]
+    names = {"mood-1": {"name": "Adopted", "line": "x", "members_hash": "aaaaaaaaaaaa", "adopt": True}}
+    lists, log, _ = pl.build_playlists(embs, moods, names, [_mood_cand(["0.mp3", "x.mp3"])])
+    assert lists["Adopted"] == ["x.mp3"]
+    assert not set(lists["Adopted"]) & set(lists["calm"])
+    assert any("removed 1 songs" in l for l in log)

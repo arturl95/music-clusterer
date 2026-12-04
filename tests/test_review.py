@@ -101,3 +101,11 @@ def test_review_shows_seeded_moods_with_members(tmp_path):
     assert "Your moods (1)" in html and "Your mood · 2 songs · threshold 0.630, passed 33, kept 33" in html
     assert "Serene &lt;x&gt;" in html and "<li>s1.mp3</li><li>s&amp;2.mp3</li>" in html
     assert html.index("Your moods") < html.index("1 candidates")
+
+
+def test_review_shows_skip_and_adopt(tmp_path):
+    cs = [_cand("mood-1", ["a"]), _cand("sound-1", ["b"], kind="soundalike")]
+    _write(tmp_path, cs, {"mood-1": {**_name(cs[0]), "adopt": True}, "sound-1": {**_name(cs[1]), "skip": True}})
+    _render(tmp_path)
+    html = (tmp_path / "r.html").read_text(encoding="utf-8")
+    assert "Adopted: built as a playlist" in html and "Skipped: no playlist" in html

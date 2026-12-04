@@ -8,7 +8,7 @@ from pathlib import Path
 
 from mc import config
 from mc.discover import members_hash
-from mc.moods import Mood, Selection, library_floor, resolve_overlaps, select
+from mc.moods import CAP, Mood, Selection, library_floor, resolve_overlaps, select
 from mc.soundalike import soundalike_groups
 from mc.store import Embedding
 
@@ -181,10 +181,29 @@ def mood_playlists(embs: dict[str, Embedding], moods: list[Mood]
     return {name: [s for s, _ in items] for name, items in resolved.items()}, log, selections
 
 
-def build_playlists(embs: dict[str, Embedding], moods: list[Mood], names: dict[str, dict]
+def _decisions(names: dict[str, dict], flag: str) -> dict[str, str]:
+    """members_hash -> names.json id for every entry flagged `flag` (must be `true`)."""
+    out: dict[str, str] = {}
+    for key, entry in names.items():
+        if not isinstance(entry, dict) or flag not in entry:
+            continue
+        if entry[flag] is not True:
+            raise ValueError(f"names.json entry {key!r}: {flag!r} must be true or absent, got {entry[flag]!r}")
+        if not isinstance(entry.get("members_hash"), str):
+            raise ValueError(f"names.json entry {key!r} is flagged {flag!r} but has no members_hash")
+        out[entry["members_hash"]] = key
+    return out
+
+
+def build_playlists(embs: dict[str, Embedding], moods: list[Mood], names: dict[str, dict],
+                    candidates: list[dict]
                     ) -> tuple[dict[str, list[str]], list[str], dict[str, Selection]]:
-    """Name -> filenames for every mood and sound-alike group, the reassignment log,
-    and each mood's selection."""
+    """Name -> filenames for every mood, adopted mood candidate and sound-alike group
+    (minus skipped groups), the log lines, and each seeded mood's selection.
+
+    names.json entries flagged `"skip": true` (a sound-alike group) or `"adopt": true`
+    (a mood candidate from candidates.json) are matched by members_hash; a flag whose
+    hash matches no current group or candidate fails the build."""
     problems = []
     for i, m in enumerate(moods, 1):
         if not m.seeds:
@@ -203,9 +222,25 @@ def build_playlists(embs: dict[str, Embedding], moods: list[Mood], names: dict[s
     for h, ids in hash_ids.items():
         if len(ids) > 1:
             problems.append(f"names.json ids {', '.join(ids)} share members_hash {h}")
+    skip = _decisions(names, "skip")
+    adopt = _decisions(names, "adopt")
+    for h in skip.keys() & adopt.keys():
+        problems.append(f"names.json entry {skip[h]!r} is both skipped and adopted")
+    group_hashes = {members_hash(g) for g in groups}
+    mood_cands = {c["members_hash"]: c for c in candidates if c.get("kind") == "mood"}
+    for h, key in skip.items():
+        if h not in group_hashes:
+            problems.append(f"names.json entry {key!r}: skip has members_hash {h} that matches no current sound-alike group (stale)")
+    for h, key in adopt.items():
+        if h not in mood_cands:
+            problems.append(f"names.json entry {key!r}: adopt has members_hash {h} that matches no current mood candidate (stale)")
+        elif h not in by_hash:
+            problems.append(f"names.json entry {key!r}: adopted mood has no name")
     group_names = {}
     for n, group in enumerate(groups, 1):
         h = members_hash(group)
+        if h in skip:
+            continue
         if h not in by_hash:
             problems.append(f"sound-alike group #{n} ({len(group)} songs, members_hash {h}) has no matching name in names.json")
         else:
@@ -214,7 +249,22 @@ def build_playlists(embs: dict[str, Embedding], moods: list[Mood], names: dict[s
         raise ValueError("cannot build:\n  " + "\n  ".join(problems))
 
     playlists, log, selections = mood_playlists(embs, moods)
+    seeded_songs = {s for files in playlists.values() for s in files}
+    for h, key in adopt.items():
+        name = by_hash[h]
+        if name in playlists:
+            raise ValueError(f"playlist name {name!r} is used twice")
+        members = mood_cands[h]["members"]
+        unknown = [m for m in members if m not in embs]
+        if unknown:
+            raise ValueError(f"adopted mood {name!r} has members not in the library, e.g. {unknown[0]!r}")
+        kept = [m for m in members if m not in seeded_songs][:CAP]
+        removed = len([m for m in members if m in seeded_songs])
+        log.append(f"adopted mood {name!r}: removed {removed} songs already in seeded moods, {len(kept)} kept")
+        playlists[name] = kept
     for n, group in enumerate(groups, 1):
+        if n not in group_names:
+            continue
         name = group_names[n]
         if name in playlists:
             raise ValueError(f"playlist name {name!r} is used twice")

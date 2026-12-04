@@ -31,9 +31,14 @@ def _section(c: dict, name: dict) -> str:
     if c["phrases"]:
         phrases = "<p class=meta>Phrases: " + e(", ".join(p["phrase"] for p in c["phrases"])) + "</p>"
     heard = f"<p>Heard as: {e(c['phrase'])}</p>" if c["kind"] == "mood" else ""
+    status = ""
+    if name.get("skip"):
+        status = "<p class=meta><b>Skipped: no playlist is built from this group.</b></p>"
+    if name.get("adopt"):
+        status = "<p class=meta><b>Adopted: built as a playlist.</b></p>"
     return (
         f"<section id=\"{e(c['id'], quote=True)}\">"
-        f"<h2>{e(name['name'])}</h2><p>{e(name['line'])}</p>{heard}"
+        f"<h2>{e(name['name'])}</h2>{status}<p>{e(name['line'])}</p>{heard}"
         f"<p class=meta>{e(KIND_LABELS[c['kind']])} · {len(c['members'])} songs "
         f"<span class=id>{e(c['id'])}</span></p>"
         f"<ol>{examples}</ol>"
