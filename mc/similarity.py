@@ -1,5 +1,9 @@
 import numpy as np
 
+# Library calibration shared by the discover cohesion gate and the mood threshold
+# floor: this percentile of all library pair cosines.
+LIBRARY_PAIR_PERCENTILE = 85.0
+
 
 def _unit_rows(x: np.ndarray) -> np.ndarray:
     x = np.atleast_2d(np.asarray(x, dtype=np.float64))
@@ -12,6 +16,15 @@ def _unit_rows(x: np.ndarray) -> np.ndarray:
 def cosine_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Cosine similarity of every row of a against every row of b."""
     return _unit_rows(a) @ _unit_rows(b).T
+
+
+def pair_percentile(unit: np.ndarray, percentile: float) -> float:
+    """The given percentile of the cosines of all distinct pairs of rows of `unit`
+    (rows must already be unit length)."""
+    if len(unit) < 2:
+        raise ValueError(f"pair cosines need at least 2 vectors, got {len(unit)}")
+    sims = unit @ unit.T
+    return float(np.percentile(sims[np.triu_indices(len(unit), k=1)], percentile))
 
 
 def loo_ranks(seeds: list[str], embs: dict[str, np.ndarray]) -> list[int]:

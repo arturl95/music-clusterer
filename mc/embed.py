@@ -268,17 +268,18 @@ def descriptor_dict(emb: Embedding, embedder: Embedder) -> dict:
 
 
 def phrase_fn_for(embedder: Embedder, library: dict[str, np.ndarray]
-                  ) -> Callable[[np.ndarray], list[tuple[str, float]]] | None:
+                  ) -> Callable[[np.ndarray], list[tuple[str, float]]]:
     """Score mc.discover.ATMOSPHERE_PHRASES against a centroid of CLAP audio
-    vectors (the `mood` field of a CLAP embedding). None for a model without a
-    text tower.
+    vectors (the `mood` field of a CLAP embedding). Raises for any other model:
+    phrase scoring needs CLAP's text tower.
 
     `library` holds the CLAP `mood` vector of every library song. Each phrase's
     cosine is standardised against its cosines to those songs: raw CLAP
     text-audio cosines carry a per-phrase offset, so without this the same few
     phrases top every group."""
     if not isinstance(embedder, ClapEmbedder):
-        return None
+        raise ValueError(f"phrase scoring needs the CLAP model (it has a text tower); "
+                         f"got {embedder.name!r}")
     from mc.discover import ATMOSPHERE_PHRASES
 
     if len(library) < 2:

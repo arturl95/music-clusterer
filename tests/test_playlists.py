@@ -1,3 +1,4 @@
+import os
 import subprocess
 import unicodedata
 from unittest import mock
@@ -63,15 +64,93 @@ def test_phone_missing_path_reported(tmp_path):
     assert text.splitlines() == ["#EXTM3U", "/sdcard/Music/a.mp3"]
 
 
-def test_push_calls_adb_and_raises_with_stderr():
-    with mock.patch("mc.playlists.subprocess.run") as run:
-        pl.push({"a.m3u8": "#EXTM3U\n"})
-    cmds = [c.args[0] for c in run.call_args_list]
-    assert cmds[0] == ["adb", "shell", "mkdir", "-p", "/sdcard/Music/Playlists"]
-    assert cmds[1][:2] == ["adb", "push"] and cmds[1][3] == "/sdcard/Music/Playlists/a.m3u8"
-    err = subprocess.CalledProcessError(1, "adb", stderr="no devices")
-    with mock.patch("mc.playlists.subprocess.run", side_effect=[None, err]):
-        with pytest.raises(RuntimeError, match="no devices"):
+FAKE_ADB = """#!{python}
+import os, shlex, shutil, sys
+from pathlib import Path
+
+root = Path(os.environ["FAKE_ADB_ROOT"])
+args = sys.argv[1:]
+with open(os.environ["FAKE_ADB_LOG"], "a", encoding="utf-8") as log:
+    log.write(" ".join(args) + "\\n")
+
+
+def phone(path):
+    assert path.startswith("/sdcard/"), path
+    return root / path.lstrip("/")
+
+
+if args[0] == "push":
+    shutil.copyfile(args[1], phone(args[2]))
+elif args[0] == "shell":
+    cmd = shlex.split(" ".join(args[1:]))
+    if cmd[:2] == ["mkdir", "-p"]:
+        phone(cmd[2]).mkdir(parents=True, exist_ok=True)
+    elif cmd[:2] == ["ls", "-1a"]:
+        print("\\n".join([".", ".."] + sorted(p.name for p in phone(cmd[2]).iterdir())))
+    elif cmd[0] == "cat":
+        sys.stdout.write(phone(cmd[1]).read_text(encoding="utf-8"))
+    elif cmd[:2] == ["rm", "-f"]:
+        phone(cmd[2]).unlink(missing_ok=True)
+    else:
+        sys.exit(f"fake adb: unknown shell command {{cmd}}")
+else:
+    sys.exit(f"fake adb: unknown command {{args}}")
+"""
+
+
+@pytest.fixture
+def phone(tmp_path, monkeypatch):
+    """A fake `adb` on PATH whose /sdcard is a temp folder. Returns (playlists dir, call log)."""
+    import sys
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    adb = bin_dir / "adb"
+    adb.write_text(FAKE_ADB.format(python=sys.executable), encoding="utf-8")
+    adb.chmod(0o755)
+    root, log = tmp_path / "phone", tmp_path / "adb.log"
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_ADB_ROOT", str(root))
+    monkeypatch.setenv("FAKE_ADB_LOG", str(log))
+    return root / "sdcard/Music/Playlists", log
+
+
+def test_push_writes_playlists_and_manifest(phone):
+    dir, _ = phone
+    pl.push({"a.m3u8": "#EXTM3U\n/sdcard/Music/a.mp3\n", "Ночь b.m3u8": "#EXTM3U\n"})
+    assert (dir / "a.m3u8").read_text() == "#EXTM3U\n/sdcard/Music/a.mp3\n"
+    assert (dir / "Ночь b.m3u8").exists()
+    assert (dir / ".mc-owned").read_text(encoding="utf-8").splitlines() == ["a.m3u8", "Ночь b.m3u8"]
+
+
+def test_push_removes_stale_owned_and_keeps_foreign(phone):
+    dir, _ = phone
+    pl.push({"old.m3u8": "#EXTM3U\n", "kept.m3u8": "#EXTM3U\n"})
+    (dir / "mine.m3u8").write_text("foreign")
+    pl.push({"kept.m3u8": "#EXTM3U\nnew\n"})
+    assert not (dir / "old.m3u8").exists()
+    assert (dir / "kept.m3u8").read_text() == "#EXTM3U\nnew\n"
+    assert (dir / "mine.m3u8").read_text() == "foreign"
+    assert (dir / ".mc-owned").read_text().splitlines() == ["kept.m3u8"]
+
+
+def test_push_unowned_collision_raises_before_any_change(phone):
+    dir, log = phone
+    pl.push({"old.m3u8": "#EXTM3U\n"})
+    (dir / "new.m3u8").write_text("foreign")
+    log.write_text("")
+    with pytest.raises(FileExistsError, match="new.m3u8"):
+        pl.push({"new.m3u8": "#EXTM3U\n"})
+    assert (dir / "new.m3u8").read_text() == "foreign"
+    assert (dir / "old.m3u8").exists()
+    assert (dir / ".mc-owned").read_text().splitlines() == ["old.m3u8"]
+    calls = log.read_text().splitlines()
+    assert not any(c.startswith("push") or " rm " in f" {c} " for c in calls), calls
+
+
+def test_push_raises_with_adb_stderr():
+    err = subprocess.CalledProcessError(1, "adb", stderr="device unauthorized\n")
+    with mock.patch("mc.playlists.subprocess.run", side_effect=err):
+        with pytest.raises(RuntimeError, match="device unauthorized"):
             pl.push({"a.m3u8": "x"})
 
 
@@ -94,7 +173,7 @@ def test_build_mood_playlist(monkeypatch):
     embs = {f"{i}.mp3": _emb([1, i * 0.01]) for i in range(6)}
     embs["far.mp3"] = _emb([-1, 0.5])
     moods = [Mood("calm", ["0.mp3", "1.mp3", "2.mp3"], None)]
-    lists, log = pl.build_playlists(embs, moods, {})
+    lists, log, _ = pl.build_playlists(embs, moods, {})
     assert "far.mp3" not in lists["calm"] and {"0.mp3", "1.mp3", "2.mp3"} <= set(lists["calm"])
 
 
@@ -120,7 +199,7 @@ def test_sound_group_named_by_members_hash():
     assert len(groups) == 2
     names = {f"sound-{9 - i}": {"name": f"G{i}", "line": "x", "members_hash": members_hash(g)}
              for i, g in enumerate(groups)}
-    lists, _ = pl.build_playlists(embs, [], names)
+    lists, _, _ = pl.build_playlists(embs, [], names)
     for i, g in enumerate(groups):
         assert set(lists[f"G{i}"]) == set(g)
 
@@ -130,13 +209,6 @@ def test_sound_group_without_matching_hash_fails():
     names = {"sound-1": {"name": "G", "line": "x", "members_hash": "deadbeef0000"}}
     with pytest.raises(ValueError, match="members_hash"):
         pl.build_playlists(embs, [], names)
-
-
-def test_push_mkdir_failure_includes_stderr():
-    err = subprocess.CalledProcessError(1, "adb", stderr="device unauthorized\n")
-    with mock.patch("mc.playlists.subprocess.run", side_effect=err):
-        with pytest.raises(RuntimeError, match="device unauthorized"):
-            pl.push({"a.m3u8": "x"})
 
 
 def test_foreign_collision_leaves_owned_files_untouched(tmp_path):

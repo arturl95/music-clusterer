@@ -35,8 +35,9 @@ def test_descriptor_dict_rejects_mismatched_tags():
         descriptor_dict(_emb([0.5]), FakeEmbedder())
 
 
-def test_phrase_fn_none_without_text_tower():
-    assert phrase_fn_for(FakeEmbedder(), {"a": np.ones(4), "b": np.ones(4)}) is None
+def test_phrase_fn_raises_without_text_tower():
+    with pytest.raises(ValueError, match="needs the CLAP model"):
+        phrase_fn_for(FakeEmbedder(), {"a": np.ones(4), "b": np.ones(4)})
 
 
 def test_phrase_fn_standardises_against_library():

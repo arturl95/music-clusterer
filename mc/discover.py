@@ -7,14 +7,15 @@ from typing import Callable
 
 import numpy as np
 
-from mc.moods import Mood, members
+from mc.moods import Mood, library_floor, members
+from mc.similarity import LIBRARY_PAIR_PERCENTILE, pair_percentile
 from mc.soundalike import soundalike_groups
 from mc.store import Embedding
 
 MAX_JACCARD = 0.5
 TOP_K = 25
 MAX_MOODS = 6
-COHESION_PERCENTILE = 85.0
+COHESION_PERCENTILE = LIBRARY_PAIR_PERCENTILE
 N_EXAMPLES = 5
 N_PHRASES = 5
 N_TAGS = 5
@@ -142,11 +143,6 @@ def _phrase_matrix(files: list[str], vecs: dict[str, np.ndarray], phrase_fn: Phr
     return {p: z[:, i] for i, p in enumerate(names)}
 
 
-def _pair_percentile(unit: np.ndarray, percentile: float) -> float:
-    sims = unit @ unit.T
-    return float(np.percentile(sims[np.triu_indices(len(unit), k=1)], percentile))
-
-
 def _mood_groups(files: list[str], vecs: dict[str, np.ndarray], phrase_fn: PhraseFn,
                  existing: list[set[str]], taken: list[set[str]], top_k: int, max_kept: int,
                  style_unit: dict[str, np.ndarray], min_cohesion: float
@@ -190,11 +186,12 @@ def discover(embs: dict[str, Embedding], moods: list[Mood], out: Path, *,
     mood_vecs = {f: e.mood for f, e in embs.items()}
     style_vecs = {f: e.style for f, e in embs.items()}
 
-    existing = [{m for m, _ in members(mood, mood_vecs)} for mood in moods]
+    floor = library_floor(mood_vecs)
+    existing = [{m for m, _ in members(mood, mood_vecs, floor=floor)} for mood in moods]
     sound_groups = soundalike_groups(style_vecs)
     files = list(embs)
     style_unit = dict(zip(files, _unit_rows([style_vecs[f] for f in files])))
-    min_cohesion = _pair_percentile(np.stack([style_unit[f] for f in files]), cohesion_percentile)
+    min_cohesion = pair_percentile(np.stack([style_unit[f] for f in files]), cohesion_percentile)
     mood_groups = _mood_groups(files, mood_vecs, phrase_fn, existing,
                                [set(g) for g in sound_groups], top_k, max_moods,
                                style_unit, min_cohesion)

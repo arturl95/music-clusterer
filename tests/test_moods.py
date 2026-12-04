@@ -3,7 +3,12 @@ import unicodedata
 import numpy as np
 import pytest
 
-from mc.moods import Mood, OverlapError, load_moods, members, resolve_overlaps, threshold
+from mc.moods import (Mood, OverlapError, library_floor, load_moods, members, resolve_overlaps, select,
+                      threshold)
+from mc.similarity import LIBRARY_PAIR_PERCENTILE, pair_percentile
+
+# Below every cosine: the seed-derived threshold alone decides membership.
+NO_FLOOR = -1.0
 
 
 def _write(tmp_path, text):
@@ -48,14 +53,14 @@ def test_threshold_needs_two_seeds_and_members_needs_one():
     with pytest.raises(ValueError, match="one seed"):
         threshold(Mood("m", ["a"], None), embs)
     with pytest.raises(ValueError, match="no seeds"):
-        members(Mood("m", [], None), embs)
+        members(Mood("m", [], None), embs, floor=NO_FLOOR)
 
 
 def test_one_seed_mood_takes_nearest_15_seed_included():
     embs = {"s": _angle(0)}
     for i in range(60):
         embs[f"t{i:02d}"] = _angle(1 + i)
-    out = members(Mood("m", ["s"], None), embs)
+    out = members(Mood("m", ["s"], None), embs, floor=NO_FLOOR)
     names = [n for n, _ in out]
     assert len(out) == 15 and names[0] == "s"
     assert set(names[1:]) == {f"t{i:02d}" for i in range(14)}
@@ -66,7 +71,7 @@ def test_two_seed_mood_uses_nearest_seed_threshold():
     for i in range(10):
         embs[f"near{i}"] = _angle(3 + i * 0.1)
     embs["far"] = _angle(60)
-    out = members(Mood("m", ["a", "b"], None), embs)
+    out = members(Mood("m", ["a", "b"], None), embs, floor=NO_FLOOR)
     names = {n for n, _ in out}
     assert {"a", "b"} <= names and "far" not in names and len(names) == 12
 
@@ -75,7 +80,7 @@ def test_missing_seed_embedding_raises():
     mood = Mood("m", ["a", "b", "z"], None)
     embs = {"a": np.array([1.0, 0]), "b": np.array([1.0, 0.1])}
     with pytest.raises(KeyError, match="z"):
-        members(mood, embs)
+        members(mood, embs, floor=NO_FLOOR)
 
 
 def _angle(deg):
@@ -89,7 +94,7 @@ def test_members_capped_and_sorted():
         embs[f"t{i:03d}"] = _angle(i * 0.05)
     embs["far.mp3"] = _angle(90)
     mood = Mood("m", ["s0", "s1", "s2"], None)
-    out = members(mood, embs)
+    out = members(mood, embs, floor=NO_FLOOR)
     assert len(out) == 40
     scores = [s for _, s in out]
     assert scores == sorted(scores, reverse=True)
@@ -100,7 +105,7 @@ def test_members_capped_and_sorted():
 
 def test_members_excludes_below_threshold_but_keeps_seeds():
     embs = {"a": _angle(0), "b": _angle(4), "c": _angle(8), "near": _angle(5), "far": _angle(60)}
-    out = dict(members(Mood("m", ["a", "b", "c"], None), embs))
+    out = dict(members(Mood("m", ["a", "b", "c"], None), embs, floor=NO_FLOOR))
     assert set(out) == {"a", "b", "c", "near"}
 
 
@@ -128,7 +133,7 @@ def test_dissimilar_seeds_each_pull_in_own_neighbours():
     # prefer the in-between song; max-to-any-seed keeps each seed's neighbours.
     embs = {"a": _angle(0), "b": _angle(88), "c": _angle(90),
             "near_a": _angle(2), "near_bc": _angle(89), "between": _angle(45)}
-    out = members(Mood("m", ["a", "b", "c"], None), embs, cap=5)
+    out = members(Mood("m", ["a", "b", "c"], None), embs, floor=NO_FLOOR, cap=5)
     assert {n for n, _ in out} == {"a", "b", "c", "near_a", "near_bc"}
     assert dict(out)["near_a"] == pytest.approx(np.cos(np.radians(2)))
 
@@ -201,3 +206,39 @@ def test_moods_shape_errors_raise(tmp_path, text, match):
     f.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError, match=match):
         load_moods(f, {"a.mp3"})
+
+
+def test_wide_seed_threshold_is_raised_to_library_floor():
+    # Two seeds 80deg apart give a seed threshold of cos(80deg) = 0.17, which would
+    # admit nearly every song; the library floor (85th percentile pair cosine) binds.
+    embs = {"a": _angle(0), "b": _angle(80)}
+    for i in range(40):
+        embs[f"t{i:02d}"] = _angle(i * 2)
+    floor = library_floor(embs)
+    sel = select(Mood("m", ["a", "b"], None), embs, floor=floor)
+    assert sel.seed_threshold == pytest.approx(np.cos(np.radians(80)))
+    assert floor > sel.seed_threshold
+    assert sel.threshold == floor
+    assert all(s >= floor for n, s in sel.songs if n not in {"a", "b"})
+    wide = select(Mood("m", ["a", "b"], None), embs, floor=NO_FLOOR)
+    assert sel.passed < wide.passed == len(embs)
+    assert len(sel.songs) == sel.passed
+
+
+def test_library_floor_is_the_cohesion_gate_percentile():
+    embs = {f"t{i}": _angle(i * 7) for i in range(20)}
+    unit = np.stack([v / np.linalg.norm(v) for v in embs.values()])
+    assert library_floor(embs) == pytest.approx(pair_percentile(unit, LIBRARY_PAIR_PERCENTILE))
+    assert LIBRARY_PAIR_PERCENTILE == 85.0
+
+
+def test_selection_describe_reports_threshold_passed_kept():
+    embs = {"a": _angle(0), "b": _angle(4)}
+    for i in range(60):
+        embs[f"t{i:02d}"] = _angle(i * 0.05)
+    sel = select(Mood("m", ["a", "b"], None), embs, floor=0.5)
+    assert sel.passed == 62 and len(sel.songs) == 40
+    assert sel.describe() == (f"threshold {np.cos(np.radians(4)):.3f} (seeds {np.cos(np.radians(4)):.3f}, "
+                              "library floor 0.500), passed 62, kept 40 before overlap resolution")
+    one = select(Mood("m", ["a"], None), embs, floor=0.5)
+    assert one.threshold is None and one.describe() == "1 seed, the 15 nearest songs"

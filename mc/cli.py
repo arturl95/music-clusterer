@@ -95,15 +95,20 @@ def cmd_discover(args) -> int:
 
 
 def cmd_review(args) -> int:
+    embs, moods = _load_embeddings()
+    lists, _, selections = pl.mood_playlists(embs, moods)
+    seeded = [(name, lists[name], selections[name].describe()) for name in lists]
     out = config.DATA_DIR / "review.html"
-    render_review(config.DATA_DIR / "candidates.json", config.DATA_DIR / "names.json", out)
+    render_review(config.DATA_DIR / "candidates.json", config.NAMES_FILE, out, seeded=seeded)
     subprocess.run(["open", str(out)], check=True)
     return 0
 
 
 def cmd_build(args) -> int:
     embs, moods = _load_embeddings()
-    playlists, log = pl.build_playlists(embs, moods, pl.load_names(config.NAMES_FILE))
+    playlists, log, selections = pl.build_playlists(embs, moods, pl.load_names(config.NAMES_FILE))
+    for name, sel in selections.items():
+        print(f"mood {name}: {sel.describe()}")
     phone_map = pl.phone_paths(config.MATCHES_TSV)
     phone, missing_report = {}, []
     for name, files in playlists.items():

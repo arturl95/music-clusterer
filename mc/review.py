@@ -41,7 +41,20 @@ def _section(c: dict, name: dict) -> str:
     )
 
 
-def render_review(candidates: Path, names: Path, out: Path) -> None:
+def _seeded_section(name: str, songs: list[str], how: str) -> str:
+    e = escape
+    items = "".join(f"<li>{e(x)}</li>" for x in songs)
+    return (
+        f"<section><h2>{e(name)}</h2>"
+        f"<p class=meta>Your mood · {len(songs)} songs · {e(how)}</p>"
+        f"<ol>{items}</ol></section>"
+    )
+
+
+def render_review(candidates: Path, names: Path, out: Path, *,
+                  seeded: list[tuple[str, list[str], str]]) -> None:
+    """Write the review page: the seeded moods from moods.yaml (name, members as
+    built, how they were chosen), then the discover candidates."""
     cands = json.loads(Path(candidates).read_text(encoding="utf-8"))
     named = json.loads(Path(names).read_text(encoding="utf-8"))
     old = [c.get("id", "?") for c in cands if "members_hash" not in c]
@@ -67,10 +80,12 @@ def render_review(candidates: Path, names: Path, out: Path) -> None:
         raise ValueError(
             f"names.json members_hash differs from candidates.json for: {', '.join(changed)}"
         )
+    yours = "".join(_seeded_section(*m) for m in seeded)
     body = "".join(_section(c, named[c["id"]]) for c in cands)
     html = (
         "<!DOCTYPE html><html lang=en><head><meta charset=utf-8>"
-        f"<title>Candidates</title><style>{CSS}</style></head><body>"
+        f"<title>Review</title><style>{CSS}</style></head><body>"
+        f"<h1>Your moods ({len(seeded)})</h1>{yours}"
         f"<h1>{len(cands)} candidates</h1>{body}</body></html>"
     )
     Path(out).write_text(html, encoding="utf-8")

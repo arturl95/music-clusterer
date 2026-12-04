@@ -5,7 +5,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from mc.similarity import LIBRARY_PAIR_PERCENTILE, _unit_rows, pair_percentile
+
 SINGLE_SEED_SIZE = 15
+CAP = 40
 
 
 class OverlapError(Exception):
@@ -87,10 +90,35 @@ def threshold(mood: Mood, embs: dict[str, np.ndarray]) -> float:
     return float(sims.max(axis=1).min())
 
 
-def members(mood: Mood, embs: dict[str, np.ndarray], cap: int = 40) -> list[tuple[str, float]]:
-    """Seeds plus library songs at or above threshold(), scored by their highest
-    cosine to any one seed (not to the seed centroid, so seeds that sound unlike
-    each other each pull in their own neighbours), best first, at most cap."""
+def library_floor(embs: dict[str, np.ndarray]) -> float:
+    """The lowest mood threshold allowed: the LIBRARY_PAIR_PERCENTILE of all library
+    pair cosines, computed as the discover cohesion gate computes its threshold.
+    `embs` holds the vectors mood membership uses (the `mood` field)."""
+    return pair_percentile(_unit_rows(np.stack(list(embs.values()))), LIBRARY_PAIR_PERCENTILE)
+
+
+@dataclass
+class Selection:
+    """A mood's members and how they were chosen. For a 1-seed mood the threshold
+    fields and `passed` are None: it takes the SINGLE_SEED_SIZE nearest songs."""
+    songs: list[tuple[str, float]]
+    seed_threshold: float | None
+    floor: float
+    threshold: float | None
+    passed: int | None
+
+    def describe(self) -> str:
+        if self.threshold is None:
+            return f"1 seed, the {len(self.songs)} nearest songs"
+        return (f"threshold {self.threshold:.3f} (seeds {self.seed_threshold:.3f}, "
+                f"library floor {self.floor:.3f}), passed {self.passed}, kept {len(self.songs)} before overlap resolution")
+
+
+def select(mood: Mood, embs: dict[str, np.ndarray], *, floor: float, cap: int = CAP) -> Selection:
+    """Seeds plus library songs at or above max(threshold(), floor), scored by their
+    highest cosine to any one seed (not to the seed centroid, so seeds that sound
+    unlike each other each pull in their own neighbours), best first, at most cap.
+    `floor` is library_floor() of the same `embs`."""
     vecs = _seed_vectors(mood, embs)
     if len(mood.seeds) > cap:
         raise ValueError(f"mood {mood.name!r} has {len(mood.seeds)} seeds, more than cap {cap}")
@@ -99,13 +127,21 @@ def members(mood: Mood, embs: dict[str, np.ndarray], cap: int = 40) -> list[tupl
     if len(seeds) == 1:
         # A single seed gives no threshold: take the songs nearest to it, seed included.
         ranked = sorted(scored, key=lambda t: (-t[1], t[0]))
-        return ranked[:min(SINGLE_SEED_SIZE, cap)]
-    limit = threshold(mood, embs)
+        return Selection(ranked[:min(SINGLE_SEED_SIZE, cap)], None, floor, None, None)
+    seed_limit = threshold(mood, embs)
+    limit = max(seed_limit, floor)
     chosen = [(n, s) for n, s in scored if n in seeds or s >= limit]
     chosen.sort(key=lambda t: (-t[1], t[0]))
     kept_seeds = [t for t in chosen if t[0] in seeds]
     others = [t for t in chosen if t[0] not in seeds][: cap - len(kept_seeds)]
-    return sorted(kept_seeds + others, key=lambda t: (-t[1], t[0]))
+    songs = sorted(kept_seeds + others, key=lambda t: (-t[1], t[0]))
+    return Selection(songs, seed_limit, floor, limit, len(chosen))
+
+
+def members(mood: Mood, embs: dict[str, np.ndarray], *, floor: float, cap: int = CAP
+            ) -> list[tuple[str, float]]:
+    """select(...).songs."""
+    return select(mood, embs, floor=floor, cap=cap).songs
 
 
 def resolve_overlaps(

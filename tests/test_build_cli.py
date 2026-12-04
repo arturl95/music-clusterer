@@ -4,13 +4,19 @@ import pytest
 
 from mc import cli
 from mc import playlists as pl
+from mc.moods import Selection
+
+SELECTIONS = {
+    "A": Selection([("a.mp3", 1.0)], seed_threshold=0.31, floor=0.63, threshold=0.63, passed=120),
+    "B": Selection([("b.mp3", 1.0)], seed_threshold=None, floor=0.63, threshold=None, passed=None),
+}
 
 
 @pytest.fixture
 def stubbed(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_load_embeddings", lambda: ({}, []))
     monkeypatch.setattr(pl, "load_names", lambda p: {})
-    monkeypatch.setattr(pl, "build_playlists", lambda e, m, n: ({"A": ["a.mp3"]}, []))
+    monkeypatch.setattr(pl, "build_playlists", lambda e, m, n: ({"A": ["a.mp3"]}, [], SELECTIONS))
     monkeypatch.setattr(pl, "phone_paths", lambda p: {"a.mp3": "/sdcard/Music/a.mp3"})
     monkeypatch.setattr(cli.config, "PLAYLISTS_DIR", tmp_path / "Playlists")
     calls = []
@@ -38,3 +44,11 @@ def test_build_without_flag_missing_device_raises(stubbed):
     with pytest.raises(RuntimeError, match="no devices"):
         cli.main(["build"])
     assert calls
+
+
+def test_build_prints_each_moods_threshold_passed_kept(stubbed, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["build", "--no-push"])
+    out = capsys.readouterr().out
+    assert "mood A: threshold 0.630 (seeds 0.310, library floor 0.630), passed 120, kept 1 before overlap resolution" in out
+    assert "mood B: 1 seed, the 1 nearest songs" in out

@@ -1,5 +1,6 @@
 import csv
 import json
+import shlex
 import subprocess
 import tempfile
 import unicodedata
@@ -7,7 +8,7 @@ from pathlib import Path
 
 from mc import config
 from mc.discover import members_hash
-from mc.moods import Mood, members, resolve_overlaps
+from mc.moods import Mood, Selection, library_floor, resolve_overlaps, select
 from mc.soundalike import soundalike_groups
 from mc.store import Embedding
 
@@ -109,26 +110,81 @@ def write_phone(name: str, files: list[str], phone_map: dict[str, str]) -> tuple
     return _m3u8(lines), missing
 
 
-def _adb(*args: str) -> None:
+def _adb(*args: str) -> str:
     try:
-        subprocess.run(["adb", *args], check=True, capture_output=True, text=True)
+        return subprocess.run(["adb", *args], check=True, capture_output=True, text=True).stdout
     except subprocess.CalledProcessError as e:
         raise RuntimeError(f"adb {' '.join(args[:2])} failed: {(e.stderr or '').strip()}") from e
 
 
+def _phone(fname: str) -> str:
+    return f"{PHONE_DIR}/{fname}"
+
+
 def push(files: dict[str, str]) -> None:
-    """files: playlist filename -> m3u8 text. Pushes each into the phone's Playlists folder."""
-    _adb("shell", "mkdir", "-p", PHONE_DIR)
+    """files: playlist filename -> m3u8 text. Regenerates the playlists the tool owns
+    in the phone's Playlists folder, tracked by the `.mc-owned` manifest there:
+    owned playlists not in `files` are removed, the rest are written. A same-named
+    file the manifest does not list is never overwritten; that is checked before
+    any file on the phone changes."""
+    for fname in files:
+        if Path(fname).name != fname or fname == OWNED:
+            raise ValueError(f"playlist filename {fname!r} is not a plain filename")
+    _adb("shell", "mkdir", "-p", shlex.quote(PHONE_DIR))
+    present = {_nfc(l) for l in _adb("shell", "ls", "-1a", shlex.quote(PHONE_DIR)).splitlines() if l}
+    owned: list[str] = []
+    if OWNED in present:
+        owned = [_nfc(l) for l in _adb("shell", "cat", shlex.quote(_phone(OWNED))).splitlines() if l]
+    for fname in owned:
+        if Path(fname).name != fname or fname in (".", "..", OWNED):
+            raise ValueError(f"phone {OWNED} entry {fname!r} is not a plain filename")
+    foreign = sorted(f for f in files if _nfc(f) in present and _nfc(f) not in owned)
+    if foreign:
+        raise FileExistsError(f"{PHONE_DIR} holds files the tool does not own: {', '.join(foreign)}")
+    stale = [f for f in owned if f not in {_nfc(n) for n in files}]
     with tempfile.TemporaryDirectory() as tmp:
+        manifest = Path(tmp) / OWNED
+
+        def write_manifest(names: list[str]) -> None:
+            manifest.write_text("".join(f"{n}\n" for n in names), encoding="utf-8")
+            _adb("push", str(manifest), _phone(OWNED))
+
+        # Until the run completes, the manifest lists old and new files, so an
+        # interrupted push leaves nothing the next run would treat as foreign.
+        write_manifest(sorted(set(owned) | {_nfc(f) for f in files}))
+        for fname in stale:
+            _adb("shell", "rm", "-f", shlex.quote(_phone(fname)))
         for fname, text in files.items():
             local = Path(tmp) / fname
             local.write_text(text, encoding="utf-8")
-            _adb("push", str(local), f"{PHONE_DIR}/{fname}")
+            _adb("push", str(local), _phone(fname))
+        write_manifest(sorted(_nfc(f) for f in files))
 
 
-def build_playlists(embs: dict[str, Embedding], moods: list[Mood],
-                    names: dict[str, dict]) -> tuple[dict[str, list[str]], list[str]]:
-    """Name -> filenames for every mood and sound-alike group, plus the reassignment log."""
+def mood_playlists(embs: dict[str, Embedding], moods: list[Mood]
+                   ) -> tuple[dict[str, list[str]], list[str], dict[str, Selection]]:
+    """Mood name -> filenames after overlap resolution, the reassignment log, and
+    each mood's selection (threshold, passed, kept before overlap resolution)."""
+    mood_names = [m.name for m in moods]
+    unnamed = [i for i, n in enumerate(mood_names, 1) if not n]
+    if unnamed:
+        raise ValueError(f"mood #{unnamed[0]} has no name in moods.yaml")
+    if len(set(mood_names)) != len(mood_names):
+        raise ValueError("mood names are not unique")
+    if not moods:
+        return {}, [], {}
+    mood_vecs = {f: e.mood for f, e in embs.items()}
+    floor = library_floor(mood_vecs)
+    selections = {m.name: select(m, mood_vecs, floor=floor) for m in moods}
+    raw = {name: sel.songs for name, sel in selections.items()}
+    resolved, log = resolve_overlaps(raw, seeds={m.name: set(m.seeds) for m in moods})
+    return {name: [s for s, _ in items] for name, items in resolved.items()}, log, selections
+
+
+def build_playlists(embs: dict[str, Embedding], moods: list[Mood], names: dict[str, dict]
+                    ) -> tuple[dict[str, list[str]], list[str], dict[str, Selection]]:
+    """Name -> filenames for every mood and sound-alike group, the reassignment log,
+    and each mood's selection."""
     problems = []
     for i, m in enumerate(moods, 1):
         if not m.seeds:
@@ -157,19 +213,13 @@ def build_playlists(embs: dict[str, Embedding], moods: list[Mood],
     if problems:
         raise ValueError("cannot build:\n  " + "\n  ".join(problems))
 
-    mood_names = [m.name for m in moods]
-    if len(set(mood_names)) != len(mood_names):
-        raise ValueError("mood names are not unique")
-    mood_vecs = {f: e.mood for f, e in embs.items()}
-    raw = {m.name: members(m, mood_vecs) for m in moods}
-    resolved, log = resolve_overlaps(raw, seeds={m.name: set(m.seeds) for m in moods})
-    playlists = {name: [s for s, _ in items] for name, items in resolved.items()}
+    playlists, log, selections = mood_playlists(embs, moods)
     for n, group in enumerate(groups, 1):
         name = group_names[n]
         if name in playlists:
             raise ValueError(f"playlist name {name!r} is used twice")
         playlists[name] = list(group)
-    return playlists, log
+    return playlists, log, selections
 
 
 def load_names(path: Path) -> dict[str, dict]:

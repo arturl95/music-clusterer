@@ -24,8 +24,8 @@ def _write(tmp_path, cands, named):
     (tmp_path / "n.json").write_text(json.dumps(named))
 
 
-def _render(tmp_path):
-    render_review(tmp_path / "c.json", tmp_path / "n.json", tmp_path / "r.html")
+def _render(tmp_path, seeded=()):
+    render_review(tmp_path / "c.json", tmp_path / "n.json", tmp_path / "r.html", seeded=list(seeded))
 
 
 def test_review_fails_on_missing_name(tmp_path):
@@ -91,3 +91,13 @@ def test_review_old_candidates_without_hash_say_rerun_discover(tmp_path):
     _write(tmp_path, [c], {"mood-1": {"name": "n", "line": "l"}})
     with pytest.raises(ValueError, match="re-run `mc discover`"):
         _render(tmp_path)
+
+
+def test_review_shows_seeded_moods_with_members(tmp_path):
+    cs = [_cand("mood-1", ["a"])]
+    _write(tmp_path, cs, {"mood-1": _name(cs[0])})
+    _render(tmp_path, [("Serene <x>", ["s1.mp3", "s&2.mp3"], "threshold 0.630, passed 33, kept 33")])
+    html = (tmp_path / "r.html").read_text()
+    assert "Your moods (1)" in html and "Your mood · 2 songs · threshold 0.630, passed 33, kept 33" in html
+    assert "Serene &lt;x&gt;" in html and "<li>s1.mp3</li><li>s&amp;2.mp3</li>" in html
+    assert html.index("Your moods") < html.index("1 candidates")
