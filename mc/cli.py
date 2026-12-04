@@ -117,6 +117,9 @@ def cmd_build(args) -> int:
     for name, files in playlists.items():
         print(f"{name}: {len(files)} songs")
     pl.write_all_local(playlists, config.PLAYLISTS_DIR)
+    if args.no_push:
+        print("phone push skipped (--no-push)")
+        return 0
     pl.push(phone)
     return 0
 
@@ -128,6 +131,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("analyze", help="embed every library song (incremental)").set_defaults(func=cmd_analyze)
     sub.add_parser("discover", help="propose mood and sound-alike candidates").set_defaults(func=cmd_discover)
     sub.add_parser("review", help="render and open the candidate review page").set_defaults(func=cmd_review)
-    sub.add_parser("build", help="write playlists locally and push them to the phone").set_defaults(func=cmd_build)
+    build = sub.add_parser("build", help="write playlists locally and push them to the phone")
+    build.add_argument("--no-push", action="store_true", help="write the local playlists only; skip the adb push")
+    build.set_defaults(func=cmd_build)
     args = parser.parse_args(argv)
     sys.exit(args.func(args))

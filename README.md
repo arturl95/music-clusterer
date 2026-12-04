@@ -48,7 +48,7 @@ Run with `uv run mc <command>`.
 
    `members_hash` is copied from the candidate in `candidates.json` (first 12 hex characters of the SHA-1 of the sorted member filenames). It ties a name to an exact member list: if the library or the clustering changes, the hash changes and `review` and `build` fail until the name is redone. Names are scene-level, not activity or basic-emotion labels.
 5. **`mc review`**. Renders `data/review.html` from `candidates.json` and `names.json` and opens it. Fails if any candidate has no name or its `members_hash` differs. Approve moods here, then add them to `moods.yaml`.
-6. **`mc build`**. Builds all playlists, prints reassignments, songs with no phone path and per-playlist counts, writes `.m3u8` files into `~/Music/MP3/Playlists` and pushes the phone copies with adb. It fails if a sound-alike group has no name in `names.json`, a mood has no name or seeds, or two moods cannot be separated. `build` has no flag to skip the push, so the phone must be connected.
+6. **`mc build`**. Builds all playlists, prints reassignments, songs with no phone path and per-playlist counts, writes `.m3u8` files into `~/Music/MP3/Playlists` and pushes the phone copies with adb. It fails if a sound-alike group has no name in `names.json`, a mood has no name or seeds, or two moods cannot be separated. Without flags it also pushes to the phone, so the phone must be connected; with no device it fails. `mc build --no-push` writes the local playlists only, prints "phone push skipped (--no-push)" and exits 0.
 
 ### Playlist files
 
