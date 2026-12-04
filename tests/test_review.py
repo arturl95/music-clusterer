@@ -2,7 +2,6 @@ import json
 
 import pytest
 
-from mc import cli
 from mc.discover import members_hash
 from mc.review import render_review
 
@@ -86,6 +85,9 @@ def test_review_kind_labels_and_extends(tmp_path):
     assert "soundalike" not in html and "seed-suggestion" not in html
 
 
-def test_discover_cli_needs_analyze():
-    with pytest.raises(NotImplementedError, match="needs mc analyze"):
-        cli.main(["discover"])
+def test_review_old_candidates_without_hash_say_rerun_discover(tmp_path):
+    c = _cand("mood-1", ["a.mp3"])
+    del c["members_hash"]
+    _write(tmp_path, [c], {"mood-1": {"name": "n", "line": "l"}})
+    with pytest.raises(ValueError, match="re-run `mc discover`"):
+        _render(tmp_path)

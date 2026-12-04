@@ -1,3 +1,4 @@
+import math
 import os
 import subprocess
 from pathlib import Path
@@ -46,9 +47,12 @@ def probe_duration(path: Path) -> float:
         if len(fields) < 2:
             continue
         try:
-            end = max(end, float(fields[0]) + float(fields[1]))
+            packet_end = float(fields[0]) + float(fields[1])
         except ValueError:
             raise RuntimeError(f"ffprobe returned an unreadable packet for {path.name}: {line!r}")
+        if not math.isfinite(packet_end):
+            raise RuntimeError(f"ffprobe returned a non-finite packet time for {path.name}: {line!r}")
+        end = max(end, packet_end)
     if end <= 0:
         raise RuntimeError(f"ffprobe found no audio packets in {path.name}")
     return end

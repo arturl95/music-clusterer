@@ -1,9 +1,10 @@
 import os
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from mutagen import File as MutagenFile
+from mutagen import MutagenError
 
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".flac", ".wma", ".ogg", ".opus", ".wav", ".aac"}
 SF_DATALESS = 0x40000000
@@ -25,6 +26,7 @@ class ScanResult:
     ignored: list[str]
     dataless: list[str]
     missing_tags: list[str]
+    stale_ignore: list[str] = field(default_factory=list)  # ignore.txt entries with no file in the library
 
 
 def is_dataless(path: Path) -> bool:
@@ -49,7 +51,12 @@ def _first(value) -> str | None:
 
 
 def _read_tags(path: Path) -> tuple[str | None, str | None]:
-    audio = MutagenFile(path, easy=True)
+    try:
+        audio = MutagenFile(path, easy=True)
+    except MutagenError:
+        # Unreadable tags are reported as missing; whether the audio itself is
+        # usable is decided (and reported as a failure) when it is decoded.
+        return None, None
     if audio is None or audio.tags is None:
         return None, None
     return _first(audio.tags.get("artist")), _first(audio.tags.get("title"))
@@ -58,10 +65,12 @@ def _read_tags(path: Path) -> tuple[str | None, str | None]:
 def scan(library: Path, ignore: set[str]) -> ScanResult:
     """Scan the top level of library. Dataless files are never opened."""
     result = ScanResult([], [], [], [])
+    seen: set[str] = set()
     for path in sorted(library.iterdir()):
         if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
             continue
         name = unicodedata.normalize("NFC", path.name)
+        seen.add(name)
         if name in ignore:
             result.ignored.append(name)
             continue
@@ -73,4 +82,5 @@ def scan(library: Path, ignore: set[str]) -> ScanResult:
         if artist is None or title is None:
             result.missing_tags.append(name)
         result.tracks.append(Track(path, name, st.st_size, st.st_mtime, artist, title))
+    result.stale_ignore = sorted(ignore - seen)
     return result

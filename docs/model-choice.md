@@ -9,6 +9,13 @@ Why CLAP:
   EffNet+CLAP concatenation, at 3.86 instead of 5.51 CPU hours.
 - **Text tower:** CLAP has one, which the atmosphere-phrase step needs.
 
+**Departure from the tie-break.** EffNet `style` also reaches 2/3 under the
+amended rule, at lower CPU (1.64 h against 3.86 h for the library), and a
+tie-break on cost alone would pick EffNet. CLAP is chosen anyway for two
+technical reasons: it leads clearly on Intimate (ranks 129 and 153, against 434
+and 864 for EffNet `style`), and it is the only candidate with a text tower, which
+the atmosphere-phrase naming of moods needs.
+
 Even under the amended rule below, CLAP reaches 2/3 = 67%, which is below the
 75% bar. The 75% bar stays as stated; CLAP is chosen as the best available
 candidate, not as a pass.

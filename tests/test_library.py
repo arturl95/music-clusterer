@@ -84,3 +84,20 @@ def test_scan_ignore_entries_need_not_exist(tmp_path, fake_dataless, monkeypatch
     res = library.scan(tmp_path, {"gone.mp3", "also gone.m4a"})
     assert [t.filename for t in res.tracks] == ["a.mp3"]
     assert res.ignored == [] and res.dataless == []
+    assert res.stale_ignore == ["also gone.m4a", "gone.mp3"]
+
+
+def test_scan_nfd_filename_is_nfc(tmp_path, monkeypatch):
+    import unicodedata
+
+    monkeypatch.setattr(library, "_read_tags", lambda p: ("A", "T"))
+    make(tmp_path, unicodedata.normalize("NFD", "Café - Ünï.mp3"))
+    res = library.scan(tmp_path, set())
+    assert [t.filename for t in res.tracks] == [unicodedata.normalize("NFC", "Café - Ünï.mp3")]
+
+
+def test_scan_ignore_entry_present_is_not_stale(tmp_path, fake_dataless):
+    make(tmp_path, "cloud.m4a")
+    fake_dataless.add("cloud.m4a")
+    res = library.scan(tmp_path, {"cloud.m4a"})
+    assert res.stale_ignore == []

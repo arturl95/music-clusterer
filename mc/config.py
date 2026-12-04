@@ -5,6 +5,7 @@ REPO = Path(__file__).resolve().parent.parent
 LIBRARY = Path.home() / "Music/MP3"
 DATA_DIR = REPO / "data"
 IGNORE_FILE = REPO / "ignore.txt"
+EMBEDDINGS_DB = DATA_DIR / "embeddings.db"
 
 
 def _dotenv() -> dict[str, str]:

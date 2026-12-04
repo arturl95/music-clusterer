@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from mc.soundalike import soundalike_groups
 
@@ -41,3 +42,20 @@ def test_noise_dropped():
         assert sum(blob <= set(g) for g in groups) == 1
     for g in groups:
         assert len({f[:2] for f in g if f.startswith("b")}) == 1
+
+
+def test_min_size_below_two_raises():
+    with pytest.raises(ValueError, match="min_size"):
+        soundalike_groups(_data(), min_size=1)
+
+
+def test_too_few_embeddings_raises():
+    with pytest.raises(ValueError, match="at least 5"):
+        soundalike_groups({f"{i}.mp3": np.ones(4) for i in range(4)})
+
+
+def test_zero_vector_raises():
+    embs = _data()
+    embs["zero.mp3"] = np.zeros(32)
+    with pytest.raises(ValueError, match="zero-length"):
+        soundalike_groups(embs)

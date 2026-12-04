@@ -48,6 +48,12 @@ def _section(c: dict, name: dict) -> str:
 def render_review(candidates: Path, names: Path, out: Path) -> None:
     cands = json.loads(Path(candidates).read_text(encoding="utf-8"))
     named = json.loads(Path(names).read_text(encoding="utf-8"))
+    old = [c.get("id", "?") for c in cands if "members_hash" not in c]
+    if old:
+        raise ValueError(
+            f"{candidates} has no members_hash for {len(old)} candidates (written by an older "
+            "mc discover); re-run `mc discover` and name the new candidates"
+        )
     ids = {c["id"] for c in cands}
     missing = [c["id"] for c in cands if c["id"] not in named]
     if missing:

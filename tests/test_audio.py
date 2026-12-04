@@ -90,3 +90,27 @@ def test_vbr_header_overstating_duration(tmp_path):
     assert abs(probe_duration(f) - 60.0) < 0.2
     windows = decode_windows(f, SR)
     assert all(abs(len(w) - 30 * SR) <= SR // 100 for w in windows)
+
+
+def test_window_centres(tmp_path):
+    # A linear ramp: sample value = t / 180, so a window's mean is its centre / 180.
+    f = tmp_path / "ramp.wav"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "aevalsrc=t/180:d=180:s=16000",
+         "-c:a", "pcm_f32le", str(f)],
+        check=True,
+    )
+    windows = decode_windows(f, SR)
+    means = [float(w.mean()) for w in windows]
+    assert means == pytest.approx([0.25, 0.5, 0.75], abs=0.01)
+    assert float(decode_middle(f, SR).mean()) == pytest.approx(0.5, abs=0.01)
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf"])
+def test_non_finite_duration_raises(tmp_path, monkeypatch, bad):
+    import mc.audio as audio
+
+    f = make_sine(tmp_path / "x.wav", 5)
+    monkeypatch.setattr(audio, "_run", lambda cmd, path: f"{bad},0.02\n".encode())
+    with pytest.raises(RuntimeError, match="non-finite"):
+        audio.probe_duration(f)

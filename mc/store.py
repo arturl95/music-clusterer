@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,6 +46,8 @@ class Store:
         return self._row(row) if row else None
 
     def put(self, track: Track, model: str, emb: Embedding) -> None:
+        if track.filename != unicodedata.normalize("NFC", track.filename):
+            raise ValueError(f"embedding key must be NFC: {track.filename!r}")
         self.conn.execute(
             "INSERT OR REPLACE INTO embeddings VALUES (?,?,?,?,?,?,?,?)",
             (track.filename, track.size, track.mtime, model, _pack(emb.style),
@@ -65,3 +68,9 @@ class Store:
 
     def close(self) -> None:
         self.conn.close()
+
+    def __enter__(self) -> "Store":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()

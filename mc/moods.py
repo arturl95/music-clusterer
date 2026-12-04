@@ -45,7 +45,9 @@ def load_moods(path: Path, library_files: set[str]) -> list[Mood]:
             raise ValueError(f"{path}: mood #{i + 1} needs a 'seeds' list")
         seeds = []
         for raw in entry["seeds"]:
-            seed = _nfc(str(raw))
+            if not isinstance(raw, str):
+                raise ValueError(f"{path}: mood #{i + 1} seed {raw!r} is not a string; quote it in moods.yaml")
+            seed = _nfc(raw)
             matches = by_nfc.get(seed, [])
             if not matches:
                 raise ValueError(f"seed not in library: {seed!r}")

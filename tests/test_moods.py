@@ -155,3 +155,10 @@ def test_resolve_overlaps_shared_seed_unresolvable():
 def test_resolve_overlaps_missing_seeds_entry_raises():
     with pytest.raises(ValueError, match="'B'"):
         resolve_overlaps({"A": [("s", 0.9)], "B": [("t", 0.8)]}, seeds={"A": set()})
+
+
+def test_non_string_seed_raises(tmp_path):
+    f = tmp_path / "m.yaml"
+    f.write_text("- name: A\n  seeds:\n    - 123\n    - b.mp3\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a string"):
+        load_moods(f, {"123", "b.mp3"})

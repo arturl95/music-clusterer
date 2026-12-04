@@ -171,8 +171,8 @@ def evaluate(models: list[str], tracks, moods, gated: set[str]) -> list[dict]:
         fields = vectors(model, names)
         missing = len(names) - len(fields["mood"])
         if missing:
-            print(f"[{model}] {missing} library songs have no embedding; ranks use the "
-                  f"{len(fields['mood'])} embedded songs", flush=True)
+            raise SystemExit(f"[{model}] {missing} of {len(names)} library songs have no embedding; "
+                             "embed the whole library before reporting")
         if model == COMBO:
             cpu_total = sum(CpuLog(db_path(m), m).totals(names)[0] for m in ("effnet", "clap"))
             cpu_n = min(CpuLog(db_path(m), m).totals(names)[1] for m in ("effnet", "clap"))
@@ -265,8 +265,7 @@ def main() -> int:
         have = store.all(m)
         store.close()
         if not all(s in have for mood in moods for s in mood.seeds):
-            print(f"[{m}] seeds not all embedded yet; no ranks", flush=True)
-            continue
+            raise SystemExit(f"[{m}] seeds are not all embedded; embed first (omit --report-only)")
         complete.append(m)
     if "effnet" in complete and "clap" in complete:
         complete.append(COMBO)
