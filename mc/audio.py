@@ -7,6 +7,7 @@ import numpy as np
 from mc.library import SF_DATALESS
 
 FFMPEG = "ffmpeg"
+FFPROBE = "ffprobe"
 MIN_DURATION = 1.0
 
 
@@ -26,25 +27,31 @@ def _run(cmd: list[str], path: Path) -> bytes:
     return proc.stdout
 
 
-DURATION_SR = 1000
-
-
 def probe_duration(path: Path) -> float:
-    """Exact duration in seconds, from decoding the first audio stream.
+    """Exact duration in seconds: end of the last packet of the first audio stream.
 
-    Container metadata is not used: VBR mp3s without a Xing header report a
-    duration estimated from the first frames' bitrate, which can be far off
-    (one library file claims 369 s and holds 189 s), and windows placed from
-    it fall past the end of the audio."""
+    The container's duration field is not used: VBR mp3s without a Xing header
+    report a duration estimated from the first frames' bitrate, which can be far
+    off (one library file claims 369 s and holds 189 s), and windows placed from
+    it fall past the end of the audio. Reading packet timestamps only demuxes,
+    so it costs a fraction of a decode."""
     out = _run(
-        [FFMPEG, "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1",
-         "-ar", str(DURATION_SR), "-f", "f32le", "pipe:1"],
+        [FFPROBE, "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", str(path)],
         path,
     )
-    samples = len(out) // 4
-    if samples == 0:
-        raise RuntimeError(f"ffmpeg decoded no audio from {path.name}")
-    return samples / DURATION_SR
+    end = 0.0
+    for line in out.decode().splitlines():
+        fields = line.strip().strip(",").split(",")
+        if len(fields) < 2:
+            continue
+        try:
+            end = max(end, float(fields[0]) + float(fields[1]))
+        except ValueError:
+            raise RuntimeError(f"ffprobe returned an unreadable packet for {path.name}: {line!r}")
+    if end <= 0:
+        raise RuntimeError(f"ffprobe found no audio packets in {path.name}")
+    return end
 
 
 def _decode(path: Path, sr: int, start: float, length: float) -> np.ndarray:
