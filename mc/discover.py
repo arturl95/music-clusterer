@@ -14,6 +14,7 @@ from mc.store import Embedding
 MAX_JACCARD = 0.5
 TOP_K = 25
 MAX_MOODS = 6
+COHESION_PERCENTILE = 75.0
 N_EXAMPLES = 5
 N_PHRASES = 5
 N_TAGS = 5
@@ -134,12 +135,22 @@ def _phrase_matrix(files: list[str], vecs: dict[str, np.ndarray], phrase_fn: Phr
     names = list(rows[0])
     if any(list(r) != names for r in rows):
         raise ValueError("phrase_fn returned different phrases for different songs")
-    return {p: np.array([r[p] for r in rows]) for p in names}
+    z = np.array([[r[p] for p in names] for r in rows])
+    # Centre each song across phrases: a song with high affinity to every phrase
+    # (a hub) must not win all of them, only the phrases it stands out on.
+    z = z - z.mean(axis=1, keepdims=True)
+    return {p: z[:, i] for i, p in enumerate(names)}
+
+
+def _pair_percentile(unit: np.ndarray, percentile: float) -> float:
+    sims = unit @ unit.T
+    return float(np.percentile(sims[np.triu_indices(len(unit), k=1)], percentile))
 
 
 def _mood_groups(files: list[str], vecs: dict[str, np.ndarray], phrase_fn: PhraseFn,
-                 existing: list[set[str]], taken: list[set[str]], top_k: int, max_kept: int
-                 ) -> list[tuple[str, list[str]]]:
+                 existing: list[set[str]], taken: list[set[str]], top_k: int, max_kept: int,
+                 style_unit: dict[str, np.ndarray], min_cohesion: float
+                 ) -> list[tuple[str, list[str], float]]:
     """(phrase, members) pairs: the top_k songs per phrase by standardised score, phrases
     taken in descending order of their top-k mean score; a group whose Jaccard with any
     set in `existing`/`taken` or an already-kept group exceeds MAX_JACCARD is dropped."""
@@ -150,12 +161,15 @@ def _mood_groups(files: list[str], vecs: dict[str, np.ndarray], phrase_fn: Phras
         order = sorted(range(len(files)), key=lambda i: (-scores[i], files[i]))[:top_k]
         ranked.append((float(scores[order].mean()), phrase, [files[i] for i in order]))
     ranked.sort(key=lambda t: (-t[0], t[1]))
-    kept: list[tuple[str, list[str]]] = []
+    kept: list[tuple[str, list[str], float]] = []
     for _, phrase, group in ranked:
         g = set(group)
-        others = existing + taken + [set(m) for _, m in kept]
+        cohesion = _coherence(np.stack([style_unit[f] for f in group]))
+        if cohesion < min_cohesion:
+            continue
+        others = existing + taken + [set(m) for _, m, _ in kept]
         if all(_jaccard(g, o) <= MAX_JACCARD for o in others):
-            kept.append((phrase, group))
+            kept.append((phrase, group, cohesion))
             if len(kept) == max_kept:
                 break
     return kept
@@ -163,11 +177,13 @@ def _mood_groups(files: list[str], vecs: dict[str, np.ndarray], phrase_fn: Phras
 
 def discover(embs: dict[str, Embedding], moods: list[Mood], out: Path, *,
              descriptors: dict[str, dict], phrase_fn: PhraseFn,
-             top_k: int = TOP_K, max_moods: int = MAX_MOODS) -> list[dict]:
+             top_k: int = TOP_K, max_moods: int = MAX_MOODS,
+             cohesion_percentile: float = COHESION_PERCENTILE) -> list[dict]:
     """Propose mood candidates (the top_k songs per CLAP atmosphere phrase) and
     sound-alike candidates (clusters of style vectors). A mood candidate that overlaps
     an existing mood, a kept mood candidate or a sound-alike group (Jaccard > MAX_JACCARD)
-    is dropped; at most max_moods are kept. Writes the list to `out` and returns it."""
+    is dropped, as is one whose mean pairwise style cosine is below the cohesion_percentile of
+    all library pair cosines; at most max_moods are kept. Writes the list to `out` and returns it."""
     missing = sorted(set(embs) - set(descriptors))
     if missing:
         raise KeyError(f"no descriptors for {missing[0]!r} ({len(missing)} missing)")
@@ -176,13 +192,20 @@ def discover(embs: dict[str, Embedding], moods: list[Mood], out: Path, *,
 
     existing = [{m for m, _ in members(mood, mood_vecs)} for mood in moods]
     sound_groups = soundalike_groups(style_vecs)
-    mood_groups = _mood_groups(list(embs), mood_vecs, phrase_fn, existing,
-                               [set(g) for g in sound_groups], top_k, max_moods)
+    files = list(embs)
+    style_unit = dict(zip(files, _unit_rows([style_vecs[f] for f in files])))
+    min_cohesion = _pair_percentile(np.stack([style_unit[f] for f in files]), cohesion_percentile)
+    mood_groups = _mood_groups(files, mood_vecs, phrase_fn, existing,
+                               [set(g) for g in sound_groups], top_k, max_moods,
+                               style_unit, min_cohesion)
+    if not mood_groups:
+        print("no coherent scene candidates")
 
     candidates = []
-    for n, (phrase, group) in enumerate(mood_groups, 1):
+    for n, (phrase, group, cohesion) in enumerate(mood_groups, 1):
         candidates.append(_candidate(f"mood-{n}", "mood", group, mood_vecs, descriptors,
-                                     phrase_fn, phrase=phrase))
+                                     phrase_fn, phrase=phrase, cohesion=cohesion,
+                                     cohesion_threshold=min_cohesion))
     for n, group in enumerate(sound_groups, 1):
         candidates.append(_candidate(f"sound-{n}", "soundalike", group, style_vecs, descriptors, phrase_fn))
 
