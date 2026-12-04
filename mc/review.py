@@ -5,7 +5,6 @@ from pathlib import Path
 KIND_LABELS = {
     "mood": "Mood",
     "soundalike": "Sound-alike group",
-    "seed-suggestion": "Seed suggestions",
 }
 
 CSS = """
@@ -31,13 +30,10 @@ def _section(c: dict, name: dict) -> str:
     phrases = ""
     if c["phrases"]:
         phrases = "<p class=meta>Phrases: " + e(", ".join(p["phrase"] for p in c["phrases"])) + "</p>"
-    extends = ""
-    if c["kind"] == "seed-suggestion":
-        target = c["mood"] if c.get("mood") else ", ".join(c["seeds"])
-        extends = f"<p>Extends: {e(target)}</p>"
+    heard = f"<p>Heard as: {e(c['phrase'])}</p>" if c["kind"] == "mood" else ""
     return (
         f"<section id=\"{e(c['id'], quote=True)}\">"
-        f"<h2>{e(name['name'])}</h2><p>{e(name['line'])}</p>{extends}"
+        f"<h2>{e(name['name'])}</h2><p>{e(name['line'])}</p>{heard}"
         f"<p class=meta>{e(KIND_LABELS[c['kind']])} · {len(c['members'])} songs "
         f"<span class=id>{e(c['id'])}</span></p>"
         f"<ol>{examples}</ol>"

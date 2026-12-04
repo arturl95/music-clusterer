@@ -84,3 +84,8 @@ def test_no_group_over_max_size_on_structureless_cloud():
     embs = {f"s{i}.mp3": rng.normal(0, 1.0, 8) + np.array([20.0] + [0] * 7) for i in range(200)}
     groups = soundalike_groups(embs, max_size=40)
     assert all(len(g) <= 40 for g in groups)
+
+
+def test_max_size_below_min_size_raises():
+    with pytest.raises(ValueError, match="max_size"):
+        soundalike_groups(_data(), min_size=5, max_size=4)

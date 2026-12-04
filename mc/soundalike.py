@@ -8,6 +8,8 @@ def soundalike_groups(embs: dict[str, np.ndarray], min_size: int = 5,
     are dropped; a cluster above max_size is split again until its pieces fit."""
     if min_size < 2:
         raise ValueError(f"min_size must be >= 2, got {min_size}")
+    if max_size < min_size:
+        raise ValueError(f"max_size {max_size} is below min_size {min_size}")
     if len(embs) < min_size:
         raise ValueError(f"need at least {min_size} embeddings, got {len(embs)}")
     names = list(embs)

@@ -36,52 +36,105 @@ def _label(name: str, axis: str) -> str:
     return name.split("_")[0][0:2] if axis == "style" else name.split("_")[0][2:]
 
 
-def test_discover_writes_both_kinds(tmp_path):
+P = ATMOSPHERE_PHRASES
+
+
+def blob_scorer(coords: dict[int, int], scale: dict[int, float] | None = None):
+    """Fake phrase scorer: phrase i scores a vector by its coordinate coords[i]."""
+    def fn(v):
+        return [(P[i], float(v[c]) * (scale or {}).get(i, 1.0)) for i, c in coords.items()]
+    return fn
+
+
+# mood blob mb lives on coordinate mb*10+1; style blob sb on coordinate sb*10
+MOOD_FN = blob_scorer({0: 1, 1: 11, 2: 21}, {0: 1.0, 1: 2.0, 2: 3.0})
+
+
+def test_mood_candidates_are_top_k_per_phrase(tmp_path):
     embs, desc = _data()
     out = tmp_path / "c.json"
-    cands = discover(embs, [], out, descriptors=desc)
+    cands = discover(embs, [], out, descriptors=desc, phrase_fn=MOOD_FN, top_k=9)
     assert json.loads(out.read_text()) == cands
     assert [c["id"] for c in cands] == ["mood-1", "mood-2", "mood-3", "sound-1", "sound-2", "sound-3"]
+    # phrases are taken by descending top-k mean score: phrase 2 first, phrase 0 last
+    assert [c["phrase"] for c in cands[:3]] == [P[2], P[1], P[0]]
+    for c, mb in zip(cands[:3], (2, 1, 0)):
+        assert sorted(c["members"]) == sorted(f for f in embs if _label(f, "mood") == f"m{mb}")
+        assert c["kind"] == "mood"
     assert all(c["members_hash"] == members_hash(c["members"]) for c in cands)
-    c = cands[0]
-    assert c["phrases"] == []
-    assert 0 < c["descriptors"]["major_share"] < 1
-    assert c["descriptors"]["tags"][0] == "rock"
+    assert 0 < cands[0]["descriptors"]["major_share"] < 1
+    assert len(cands[0]["phrases"]) == 3
 
 
-def test_groups_follow_their_own_field(tmp_path):
+def test_top_k_smaller_than_blob_takes_best_scores(tmp_path):
     embs, desc = _data()
-    cands = discover(embs, [], tmp_path / "c.json", descriptors=desc)
-    for c in cands:
-        axis = "mood" if c["id"].startswith("mood-") else "style"
-        assert len(c["members"]) == 9
-        assert len({_label(f, axis) for f in c["members"]}) == 1
-        # and it cuts across the other field
-        other = "style" if axis == "mood" else "mood"
-        assert len({_label(f, other) for f in c["members"]}) == 3
+    cands = discover(embs, [], tmp_path / "c.json", descriptors=desc,
+                     phrase_fn=blob_scorer({0: 1}), top_k=4)
+    moods_c = [c for c in cands if c["kind"] == "mood"]
+    assert len(moods_c) == 1 and len(moods_c[0]["members"]) == 4
+    ranked = sorted(embs, key=lambda f: (-embs[f].mood[1], f))[:4]
+    assert moods_c[0]["members"] == ranked
 
 
-def test_discover_drops_overlapping_candidates(tmp_path):
+def test_drops_overlap_with_existing_mood(tmp_path):
     embs, desc = _data()
     seeds = [f"s{sb}m0_0.mp3" for sb in range(3)]
-    cands = discover(embs, [Mood("m", seeds, None)], tmp_path / "c.json", descriptors=desc)
+    cands = discover(embs, [Mood("m", seeds, None)], tmp_path / "c.json", descriptors=desc,
+                     phrase_fn=MOOD_FN, top_k=9)
     moods_c = [c for c in cands if c["kind"] == "mood"]
-    assert len(moods_c) == 2
-    assert all(not set(c["members"]) >= set(seeds) for c in moods_c)
-    # sound-alike groups are never dropped
-    assert len([c for c in cands if c["kind"] == "soundalike"]) == 3
+    assert [c["phrase"] for c in moods_c] == [P[2], P[1]]
 
 
-def test_soundalike_overlapping_mood_is_kept(tmp_path):
+def test_drops_overlap_with_kept_candidate(tmp_path):
     embs, desc = _data()
-    seeds = [f"s0m{mb}_0.mp3" for mb in range(3)]
-    cands = discover(embs, [Mood("m", seeds, None)], tmp_path / "c.json", descriptors=desc)
+    # phrases 5 and 6 both pick mood blob 1; the one with the lower mean is dropped
+    fn = blob_scorer({0: 1, 5: 11, 6: 11}, {5: 2.0, 6: 1.5})
+    cands = discover(embs, [], tmp_path / "c.json", descriptors=desc, phrase_fn=fn, top_k=9)
+    assert [c["phrase"] for c in cands if c["kind"] == "mood"] == [P[5], P[0]]
+
+
+def test_drops_overlap_with_soundalike_group(tmp_path):
+    embs, desc = _data()
+    # phrase 7 picks style blob 0 (a sound-alike group); give mood vectors a style component
+    embs = {f: Embedding(e.style, e.mood + e.style, e.middle, e.descriptors)
+            for f, e in embs.items()}
+    fn = blob_scorer({0: 1, 7: 0}, {7: 5.0})
+    cands = discover(embs, [], tmp_path / "c.json", descriptors=desc, phrase_fn=fn, top_k=9)
+    assert [c["phrase"] for c in cands if c["kind"] == "mood"] == [P[0]]
     assert len([c for c in cands if c["kind"] == "soundalike"]) == 3
+
+
+def test_at_most_six_mood_candidates(tmp_path):
+    rng = np.random.default_rng(1)
+    dim, embs, desc = 40, {}, {}
+    for j in range(8):
+        for k in range(5):
+            mood = np.zeros(dim)
+            mood[j] = 10.0
+            style = np.zeros(dim)
+            style[j // 4] = 10.0
+            name = f"g{j}_{k}.mp3"
+            embs[name] = Embedding(style + rng.normal(0, 0.1, dim), mood + rng.normal(0, 0.1, dim),
+                                   np.ones(dim), {})
+            desc[name] = {"tempo": 100.0, "mode": "major", "energy": 0.5, "tags": []}
+    fn = blob_scorer({j: j for j in range(8)}, {j: 1.0 + j for j in range(8)})
+    cands = discover(embs, [], tmp_path / "c.json", descriptors=desc, phrase_fn=fn, top_k=5)
+    moods_c = [c for c in cands if c["kind"] == "mood"]
+    assert [c["id"] for c in moods_c] == [f"mood-{n}" for n in range(1, 7)]
+    assert [c["phrase"] for c in moods_c] == [P[j] for j in (7, 6, 5, 4, 3, 2)]
+
+
+def test_discover_needs_phrase_fn_and_enough_songs(tmp_path):
+    embs, desc = _data()
+    with pytest.raises(ValueError, match="at least 30 songs"):
+        discover(embs, [], tmp_path / "c.json", descriptors=desc, phrase_fn=MOOD_FN, top_k=30)
+    with pytest.raises(TypeError):
+        discover(embs, [], tmp_path / "c.json", descriptors=desc)
 
 
 def test_discover_examples_are_central(tmp_path):
     embs, desc = _data()
-    cands = discover(embs, [], tmp_path / "c.json", descriptors=desc)
+    cands = discover(embs, [], tmp_path / "c.json", descriptors=desc, phrase_fn=MOOD_FN, top_k=9)
     for c in cands:
         field = "mood" if c["kind"] == "mood" else "style"
         assert len(c["examples"]) == 5
@@ -97,18 +150,14 @@ def test_missing_descriptor_raises(tmp_path):
     embs, desc = _data()
     del desc["s1m1_1.mp3"]
     with pytest.raises(KeyError, match="s1m1_1.mp3"):
-        discover(embs, [], tmp_path / "c.json", descriptors=desc)
+        discover(embs, [], tmp_path / "c.json", descriptors=desc, phrase_fn=MOOD_FN, top_k=9)
 
 
-def test_phrase_fn(tmp_path):
+def test_phrase_fn_outside_list_raises(tmp_path):
     embs, desc = _data()
-    fn = lambda v: [(p, float(i)) for i, p in enumerate(ATMOSPHERE_PHRASES)]
-    cands = discover(embs, [], tmp_path / "c.json", descriptors=desc, phrase_fn=fn)
-    assert len(cands[0]["phrases"]) == 5
-    assert cands[0]["phrases"][0]["phrase"] == ATMOSPHERE_PHRASES[-1]
     bad = lambda v: [("happy gym workout", 1.0)]
     with pytest.raises(ValueError, match="outside ATMOSPHERE_PHRASES"):
-        discover(embs, [], tmp_path / "c.json", descriptors=desc, phrase_fn=bad)
+        discover(embs, [], tmp_path / "c.json", descriptors=desc, phrase_fn=bad, top_k=9)
 
 
 def test_phrases_are_scenes():

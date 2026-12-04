@@ -12,6 +12,8 @@ from mc.soundalike import soundalike_groups
 from mc.store import Embedding
 
 MAX_JACCARD = 0.5
+TOP_K = 25
+MAX_MOODS = 6
 N_EXAMPLES = 5
 N_PHRASES = 5
 N_TAGS = 5
@@ -92,9 +94,7 @@ def _aggregate(files: list[str], descriptors: dict[str, dict]) -> dict:
     }
 
 
-def _phrases(centroid: np.ndarray, phrase_fn: PhraseFn | None) -> list[dict]:
-    if phrase_fn is None:
-        return []
+def _phrases(centroid: np.ndarray, phrase_fn: PhraseFn) -> list[dict]:
     scored = phrase_fn(centroid)
     for phrase, _ in scored:
         if phrase not in ATMOSPHERE_PHRASES:
@@ -104,7 +104,7 @@ def _phrases(centroid: np.ndarray, phrase_fn: PhraseFn | None) -> list[dict]:
 
 
 def _candidate(cid: str, kind: str, files: list[str], vecs: dict[str, np.ndarray],
-               descriptors: dict[str, dict], phrase_fn: PhraseFn | None, **extra) -> dict:
+               descriptors: dict[str, dict], phrase_fn: PhraseFn, **extra) -> dict:
     unit = _unit_rows([vecs[f] for f in files])
     centroid = _centroid(unit)
     order = sorted(range(len(files)), key=lambda i: (-float(unit[i] @ centroid), files[i]))
@@ -121,31 +121,68 @@ def _candidate(cid: str, kind: str, files: list[str], vecs: dict[str, np.ndarray
     }
 
 
+def _phrase_matrix(files: list[str], vecs: dict[str, np.ndarray], phrase_fn: PhraseFn
+                   ) -> dict[str, np.ndarray]:
+    """Standardised score of every phrase for every song (array order = files)."""
+    rows = []
+    for f in files:
+        scored = phrase_fn(vecs[f])
+        for phrase, _ in scored:
+            if phrase not in ATMOSPHERE_PHRASES:
+                raise ValueError(f"phrase_fn returned a phrase outside ATMOSPHERE_PHRASES: {phrase!r}")
+        rows.append(dict(scored))
+    names = list(rows[0])
+    if any(list(r) != names for r in rows):
+        raise ValueError("phrase_fn returned different phrases for different songs")
+    return {p: np.array([r[p] for r in rows]) for p in names}
+
+
+def _mood_groups(files: list[str], vecs: dict[str, np.ndarray], phrase_fn: PhraseFn,
+                 existing: list[set[str]], taken: list[set[str]], top_k: int, max_kept: int
+                 ) -> list[tuple[str, list[str]]]:
+    """(phrase, members) pairs: the top_k songs per phrase by standardised score, phrases
+    taken in descending order of their top-k mean score; a group whose Jaccard with any
+    set in `existing`/`taken` or an already-kept group exceeds MAX_JACCARD is dropped."""
+    if len(files) < top_k:
+        raise ValueError(f"need at least {top_k} songs for mood candidates, got {len(files)}")
+    ranked = []
+    for phrase, scores in _phrase_matrix(files, vecs, phrase_fn).items():
+        order = sorted(range(len(files)), key=lambda i: (-scores[i], files[i]))[:top_k]
+        ranked.append((float(scores[order].mean()), phrase, [files[i] for i in order]))
+    ranked.sort(key=lambda t: (-t[0], t[1]))
+    kept: list[tuple[str, list[str]]] = []
+    for _, phrase, group in ranked:
+        g = set(group)
+        others = existing + taken + [set(m) for _, m in kept]
+        if all(_jaccard(g, o) <= MAX_JACCARD for o in others):
+            kept.append((phrase, group))
+            if len(kept) == max_kept:
+                break
+    return kept
+
+
 def discover(embs: dict[str, Embedding], moods: list[Mood], out: Path, *,
-             descriptors: dict[str, dict], phrase_fn: PhraseFn | None = None) -> list[dict]:
-    """Propose mood candidates (clusters of mood vectors), sound-alike candidates
-    (clusters of style vectors). A mood candidate that overlaps an existing mood
-    (Jaccard > MAX_JACCARD) is dropped.
-    Writes the list to `out` and returns it."""
+             descriptors: dict[str, dict], phrase_fn: PhraseFn,
+             top_k: int = TOP_K, max_moods: int = MAX_MOODS) -> list[dict]:
+    """Propose mood candidates (the top_k songs per CLAP atmosphere phrase) and
+    sound-alike candidates (clusters of style vectors). A mood candidate that overlaps
+    an existing mood, a kept mood candidate or a sound-alike group (Jaccard > MAX_JACCARD)
+    is dropped; at most max_moods are kept. Writes the list to `out` and returns it."""
     missing = sorted(set(embs) - set(descriptors))
     if missing:
         raise KeyError(f"no descriptors for {missing[0]!r} ({len(missing)} missing)")
     mood_vecs = {f: e.mood for f, e in embs.items()}
     style_vecs = {f: e.style for f, e in embs.items()}
 
-    existing = [
-        {m for m, _ in members(mood, mood_vecs)}
-        for mood in moods
-    ]
-
-    def novel(group: list[str]) -> bool:
-        return all(_jaccard(set(group), e) <= MAX_JACCARD for e in existing)
+    existing = [{m for m, _ in members(mood, mood_vecs)} for mood in moods]
+    sound_groups = soundalike_groups(style_vecs)
+    mood_groups = _mood_groups(list(embs), mood_vecs, phrase_fn, existing,
+                               [set(g) for g in sound_groups], top_k, max_moods)
 
     candidates = []
-    mood_groups = [g for g in soundalike_groups(mood_vecs) if novel(g)]
-    for n, group in enumerate(mood_groups, 1):
-        candidates.append(_candidate(f"mood-{n}", "mood", group, mood_vecs, descriptors, phrase_fn))
-    sound_groups = soundalike_groups(style_vecs)
+    for n, (phrase, group) in enumerate(mood_groups, 1):
+        candidates.append(_candidate(f"mood-{n}", "mood", group, mood_vecs, descriptors,
+                                     phrase_fn, phrase=phrase))
     for n, group in enumerate(sound_groups, 1):
         candidates.append(_candidate(f"sound-{n}", "soundalike", group, style_vecs, descriptors, phrase_fn))
 

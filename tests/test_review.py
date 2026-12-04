@@ -7,6 +7,8 @@ from mc.review import render_review
 
 
 def _cand(cid, examples, kind="mood", **extra):
+    if kind == "mood":
+        extra.setdefault("phrase", "dust drifting")
     return {"id": cid, "kind": kind, "members": examples, "members_hash": members_hash(examples),
             "examples": examples, "coherence": 0.9, "phrases": [{"phrase": "a <b>", "score": 1.0}],
             "descriptors": {"tempo": 100.0, "major_share": 0.5, "energy": 0.4, "tags": ["x&y"]},
@@ -69,20 +71,18 @@ def test_review_renders_examples(tmp_path):
     assert "http" not in html
 
 
-def test_review_kind_labels_and_extends(tmp_path):
+def test_review_kind_labels_and_heard_as(tmp_path):
     cs = [
-        _cand("mood-1", ["a"]),
+        _cand("mood-1", ["a"], phrase="rain <on> roof"),
         _cand("sound-1", ["b"], kind="soundalike"),
-        _cand("seed-1-suggestions", ["c"], kind="seed-suggestion", mood="Late <night>", seeds=["z"]),
-        _cand("seed-2-suggestions", ["d"], kind="seed-suggestion", mood=None, seeds=["s1.mp3", "s2.mp3"]),
     ]
     _write(tmp_path, cs, {c["id"]: _name(c) for c in cs})
     _render(tmp_path)
     html = (tmp_path / "r.html").read_text()
-    assert "Mood ·" in html and "Sound-alike group ·" in html and "Seed suggestions ·" in html
-    assert "Extends: Late &lt;night&gt;" in html
-    assert "Extends: s1.mp3, s2.mp3" in html
-    assert "soundalike" not in html and "seed-suggestion" not in html
+    assert "Mood ·" in html and "Sound-alike group ·" in html
+    assert "Heard as: rain &lt;on&gt; roof" in html
+    assert html.count("Heard as") == 1
+    assert "soundalike" not in html
 
 
 def test_review_old_candidates_without_hash_say_rerun_discover(tmp_path):

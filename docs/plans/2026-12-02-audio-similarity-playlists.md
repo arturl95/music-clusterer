@@ -164,7 +164,7 @@
   - `members(mood, embs: dict[str, np.ndarray], cap=40) -> list[tuple[str, float]]`.
   - `threshold(mood, embs) -> float`.
   - `resolve_overlaps(playlists: dict[str, list[tuple[str, float]]], max_jaccard=0.5) -> tuple[dict, list[str]]`. It returns the resolved playlists plus reassignment log lines. It raises `OverlapError(pair)` if any pair is still > 0.5 after every contested song has gone to its closer mood.
-- The threshold rule (start here): the threshold is the lowest similarity any seed has to the centroid of the other seeds. If Task 3 data shows this is too loose or too tight, the builder may switch to a library-calibrated rule, as the spec allows. Either way the rule is documented in the `threshold` docstring and tested with 3 and 5 seeds.
+- The threshold rule: with 2 or more seeds, the threshold is the lowest cosine any seed has to its nearest other seed (leave-one-out). A mood with 1 seed takes its 15 nearest songs by cosine. Members are scored by their highest cosine to any one seed, and capped at 40. The rule is documented in the `threshold` docstring and tested with 1, 2, 3 and 5 seeds.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_seed_lookup_nfd_filename`: an NFD library filename matches an NFC yaml seed.
@@ -197,8 +197,8 @@
 
 **Interfaces:**
 - Produces:
-  - `discover(embs, moods, out: Path) -> list[dict]`. It clusters on the `mood` vectors, scores coherence (mean intra-group cosine), drops groups with Jaccard > 0.5 against any existing mood, and writes `data/candidates.json`. Each candidate has `id`, `kind` ("mood" or "soundalike"), `members` (filenames), `examples` (5 most central), `descriptors` (aggregate tempo, mode, energy, top tags) and `phrases` (the top CLAP text matches from `ATMOSPHERE_PHRASES`, if the model has a text tower).
-  - Proposed extra seeds for moods with fewer than 3 seeds: their nearest non-seed songs, as candidates of kind `"seed-suggestion"`.
+  - `discover(embs, moods, out: Path) -> list[dict]`. Mood candidates come from the CLAP atmosphere-phrase scores, standardised against the library (see `phrase_fn_for`): for each phrase the candidate is the 25 songs with the highest standardised score. Phrases are processed in descending order of their top-25 mean score. A candidate is dropped when its Jaccard exceeds 0.5 against an existing mood's members, an already-kept candidate or any sound-alike group; at most 6 are kept. Sound-alike candidates are disjoint style-vector clusters of 5 to 40 songs. Each candidate gets coherence (mean intra-group cosine) and `data/candidates.json` is written. Each candidate has `id`, `kind` ("mood" or "soundalike"), `members` (filenames), `examples` (5 most central), `descriptors` (aggregate tempo, mode, energy, top tags) and `phrases` (the top CLAP text matches from `ATMOSPHERE_PHRASES`); a mood candidate also has `phrase`, the phrase that produced it, shown on the review page as "heard as".
+  - Candidate kinds are `"mood"` and `"soundalike"` only.
   - `render_review(candidates: Path, names: Path, out: Path)`. It raises `ValueError` listing every candidate id that is missing from `names.json`.
   - `names.json` maps `{id: {"name": str, "line": str}}`.
 - CLI:
@@ -225,7 +225,7 @@
   - `phone_paths(matches_tsv: Path) -> dict[str, str]`, keyed by NFC filename.
   - `write_phone(name, files, phone_map) -> tuple[str, list[str]]`. It returns the m3u8 text, using absolute phone paths, plus the filenames that have no phone path.
   - `push(files: dict[str, str])`: `adb push` into `/sdcard/Music/Playlists/`. It raises if adb fails.
-- `mc build` runs the whole flow: it loads the moods (all must have ≥3 seeds and a name), builds the playlists, prints the reassignment log, the missing phone paths and the per-playlist counts, then writes and pushes.
+- `mc build` runs the whole flow: it loads the moods (all must have at least 1 seed and a name), builds the playlists, prints the reassignment log, the missing phone paths and the per-playlist counts, then writes and pushes.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_local_m3u8_relative_utf8`: a Cyrillic filename round-trips, and the lines are `../…`.
