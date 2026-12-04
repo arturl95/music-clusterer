@@ -1,7 +1,5 @@
 # Music clusterer v2 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Replace the filename-guessing v1 with a CLI that groups the MP3 library into sound-alike and mood playlists from local audio embeddings.
 
 **Architecture:**
@@ -10,7 +8,7 @@
 - `build` makes:
   - sound-alike playlists by density clustering, disjoint;
   - mood playlists from the seeds in `moods.yaml`.
-- `discover` → `candidates.json`. Claude Code writes `names.json`, then `review` renders an HTML page.
+- `discover` → `candidates.json`. Names are written by hand into `data/names.json`, then `review` renders an HTML page.
 
 **Tech Stack:**
 - Python 3.11 via `uv`
@@ -21,22 +19,22 @@
 
 ## Deferred — must be done before this is usable
 
-- **Real build.** `mc build` has not yet written the playlists into `~/Music/MP3/Playlists`.
-- **Phone push.** `mc build` pushes through adb, so the phone must be connected. Check that the phone's music app opens a pushed `.m3u8`.
+- **Real build: done locally.** `mc build --no-push` has written the 17 playlists into `~/Music/MP3/Playlists`.
+- **Phone push.** Not yet run; it needs the phone connected over adb. Check that the phone's music app opens a pushed `.m3u8`.
 - **Mood suggestions to adopt.** Decide which candidates from `mc discover` / `mc review` go into `moods.yaml`.
-- **v1 placeholders.** Remove the dead v1 placeholders at `MP3/Playlists/music-clusterer` in the old OneDrive folder; this needs the owner's OK.
+- **v1 placeholders.** Remove the dead v1 placeholders at `MP3/Playlists/music-clusterer` in the old OneDrive folder. Deleting files outside the library requires explicit approval first.
 
 Scope decision: recommending songs outside the library is not part of this version.
 
 ## Global Constraints
 
-- Library: `~/Music/MP3`. It is read-only for the tool, except `Playlists/*.m3u8` that the tool owns.
+- Library: `~/Music/MP3`. It is read-only for the tool, except `Playlists/*.m3u8` that the tool owns and the `Playlists/.mc-owned` manifest that records them.
 - Never read the content of a dataless file. Detect it with `os.stat(p).st_flags & 0x40000000` (SF_DATALESS).
 - No fallbacks. Any unanalysable file that is not in `ignore.txt` makes the command exit 1, after printing a report.
 - Library audio never leaves the machine.
 - Sound-alike playlists: minimum 5 songs, disjoint (0% overlap).
 - Mood playlists:
-  - a mood has at least 1 seed; with 2 or more seeds, members are the songs at or above the nearest-seed threshold, and a 1-seed mood takes the 15 songs nearest its seed;
+  - a mood has at least 1 seed; with 2 or more seeds, members are the songs at or above max(nearest-seed threshold, library floor = 85th-percentile library pair cosine), and a 1-seed mood takes the 15 songs nearest its seed;
   - cap of 40 members;
   - pairwise Jaccard ≤ 0.5 after resolution, otherwise fail and name the pair.
 - Model acceptance: at least 75% of held-out seeds rank in the top 20.
@@ -161,10 +159,11 @@ Scope decision: recommending songs outside the library is not part of this versi
 - Produces:
   - `Mood(name: str|None, seeds: list[str], description: str|None)`.
   - `load_moods(path, library_files: set[str]) -> list[Mood]`. It NFC-normalises the names. An unknown seed or a duplicate match raises `ValueError` naming the seed.
-  - `members(mood, embs: dict[str, np.ndarray], cap=40) -> list[tuple[str, float]]`.
+  - `library_floor(embs) -> float`: the 85th percentile of all library pair cosines (shared with the discover cohesion gate).
+  - `select(mood, embs, *, floor, cap=40) -> Selection` (songs, seed threshold, floor, threshold, passed) and `members(...) = select(...).songs`.
   - `threshold(mood, embs) -> float`.
   - `resolve_overlaps(playlists: dict[str, list[tuple[str, float]]], max_jaccard=0.5) -> tuple[dict, list[str]]`. It returns the resolved playlists plus reassignment log lines. It raises `OverlapError(pair)` if any pair is still > 0.5 after every contested song has gone to its closer mood.
-- The threshold rule: with 2 or more seeds, the threshold is the lowest cosine any seed has to its nearest other seed (leave-one-out). A mood with 1 seed takes its 15 nearest songs by cosine. Members are scored by their highest cosine to any one seed, and capped at 40. The rule is documented in the `threshold` docstring and tested with 1, 2, 3 and 5 seeds.
+- The threshold rule: with 2 or more seeds, the threshold is the larger of the lowest cosine any seed has to its nearest other seed (leave-one-out) and the library floor. A mood with 1 seed takes its 15 nearest songs by cosine. Members are scored by their highest cosine to any one seed, and capped at 40. The rule is documented in the `threshold` docstring and tested with 1, 2, 3 and 5 seeds.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_seed_lookup_nfd_filename`: an NFD library filename matches an NFC yaml seed.
@@ -204,7 +203,8 @@ Scope decision: recommending songs outside the library is not part of this versi
 - CLI:
   - `mc discover`: writes `candidates.json`, then prints "names.json needed for N candidates".
   - `mc review`: renders `data/review.html` and opens it.
-- Naming happens outside the code. The controlling Claude Code session reads `candidates.json` and writes `data/names.json`, following the spec's naming rules. No API client is added.
+- Naming happens outside the code: names are written by hand into `data/names.json` from `candidates.json`, following the spec's naming rules. No API client is added.
+- The review page also lists the seeded moods from `moods.yaml` with their members and how they were chosen.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_discover_drops_overlapping_candidates`.
@@ -224,8 +224,8 @@ Scope decision: recommending songs outside the library is not part of this versi
   - `write_local(name: str, files: list[str], dir: Path)`. It writes `<name>.m3u8` in UTF-8 with `#EXTM3U` plus `../<filename>` lines. The tool-owned files are tracked in `Playlists/.mc-owned` and only those are deleted on regeneration.
   - `phone_paths(matches_tsv: Path) -> dict[str, str]`, keyed by NFC filename.
   - `write_phone(name, files, phone_map) -> tuple[str, list[str]]`. It returns the m3u8 text, using absolute phone paths, plus the filenames that have no phone path.
-  - `push(files: dict[str, str])`: `adb push` into `/sdcard/Music/Playlists/`. It raises if adb fails.
-- `mc build` runs the whole flow: it loads the moods (all must have at least 1 seed and a name), builds the playlists, prints the reassignment log, the missing phone paths and the per-playlist counts, then writes and pushes.
+  - `push(files: dict[str, str])`: regenerates the tool's playlists in `/sdcard/Music/Playlists/`, tracked by a `.mc-owned` manifest there. Owned playlists not in the build are removed; a same-named file not in the manifest raises before any change. It raises if adb fails.
+- `mc build` runs the whole flow: it loads the moods (all must have at least 1 seed and a name), builds the playlists, prints each mood's threshold, passed and kept counts, the reassignment log, the missing phone paths and the per-playlist counts, then writes and pushes.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_local_m3u8_relative_utf8`: a Cyrillic filename round-trips, and the lines are `../…`.
@@ -238,11 +238,11 @@ Scope decision: recommending songs outside the library is not part of this versi
 ### Task 10: End-to-end run and the deferred checks (controller)
 
 - [ ] **Step 1:** `uv run mc analyze`. Expected: exit 0.
-- [ ] **Step 2:** `uv run mc discover`. The controller writes `data/names.json` and runs `uv run mc review`. The review page goes to the user. The approved moods and seeds go into `moods.yaml`; sound-alike names go into `names.json`.
+- [ ] **Step 2:** `uv run mc discover`. Write `data/names.json` and run `uv run mc review`. The review page is used to decide which candidates to adopt. The approved moods and seeds go into `moods.yaml`; sound-alike names go into `names.json`.
 - [ ] **Step 3:** `uv run mc build`.
   - Expected: exit 0, 0% sound-alike overlap, and mood Jaccard ≤ 0.5. The counts are printed.
-  - Then check on the phone that one pushed `.m3u8` opens in its music player and plays. Use adb to list `/sdcard/Music/Playlists`, and ask the user only if the check needs eyes on the screen.
+  - Then check on the phone that one pushed `.m3u8` opens in its music player and plays. Use adb to list `/sdcard/Music/Playlists`; the playback check needs a look at the phone screen.
 - [ ] **Step 4:**
   - Remove the dead v1 placeholders at `MP3/Playlists/music-clusterer`, but only the dataless ones. Verify with stat first.
   - Update `README.md` (what it does, the commands, the naming step).
-  - Commit, then push with `git -c credential.helper= -c credential.helper='!gh auth git-credential' push https://github.com/arturl95/music-clusterer.git main`.
+  - Commit and push.

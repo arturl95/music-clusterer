@@ -5,7 +5,7 @@ Builds playlists from how songs sound. Every song in the library is embedded loc
 Two kinds of playlists:
 
 - **Sound-alike groups.** Found automatically by density clustering (HDBSCAN) of the style vectors. Each group has 5 to 40 songs, and groups are disjoint: a song is in at most one. Songs that fit no dense group are left out; a group above 40 songs is split again.
-- **Mood playlists.** Defined by seed songs in `moods.yaml`. Members are the songs whose similarity to the seeds passes a threshold calibrated from the seeds themselves, capped at 40. Moods may overlap sound-alike groups, but mood pairs are reassigned so a contested song goes to the mood where it scores highest (a seed stays in its own mood); a pair that cannot be separated fails the build.
+- **Mood playlists.** Defined by seed songs in `moods.yaml`. Members are the songs whose highest cosine to any seed passes the threshold, capped at 40. With 2 or more seeds the threshold is the larger of the seed-derived threshold (lowest nearest-other-seed cosine) and the library floor (85th percentile of all library pair cosines); a 1-seed mood takes the 15 songs nearest its seed. Moods may overlap sound-alike groups, but mood pairs are reassigned so a contested song goes to the mood where it scores highest (a seed stays in its own mood); a pair that cannot be separated fails the build.
 
 Recommending songs that are not in the library is out of scope for this version.
 
@@ -47,13 +47,13 @@ Run with `uv run mc <command>`.
    ```
 
    `members_hash` is copied from the candidate in `candidates.json` (first 12 hex characters of the SHA-1 of the sorted member filenames). It ties a name to an exact member list: if the library or the clustering changes, the hash changes and `review` and `build` fail until the name is redone. Names are scene-level, not activity or basic-emotion labels.
-5. **`mc review`**. Renders `data/review.html` from `candidates.json` and `names.json` and opens it. Fails if any candidate has no name or its `members_hash` differs. Approve moods here, then add them to `moods.yaml`.
-6. **`mc build`**. Builds all playlists, prints reassignments, songs with no phone path and per-playlist counts, writes `.m3u8` files into `~/Music/MP3/Playlists` and pushes the phone copies with adb. It fails if a sound-alike group has no name in `names.json`, a mood has no name or seeds, or two moods cannot be separated. Without flags it also pushes to the phone, so the phone must be connected; with no device it fails. `mc build --no-push` writes the local playlists only, prints "phone push skipped (--no-push)" and exits 0.
+5. **`mc review`**. Renders `data/review.html` and opens it: first your seeded moods with their members, then the candidates from `candidates.json` and `names.json`. Fails if any candidate has no name or its `members_hash` differs. Approve moods here, then add them to `moods.yaml`.
+6. **`mc build`**. Builds all playlists, prints each mood's threshold, how many songs passed it and how many were kept, reassignments, songs with no phone path and per-playlist counts, writes `.m3u8` files into `~/Music/MP3/Playlists` and pushes the phone copies with adb. It fails if a sound-alike group has no name in `names.json`, a mood has no name or seeds, or two moods cannot be separated. Without flags it also pushes to the phone, so the phone must be connected; with no device it fails. `mc build --no-push` writes the local playlists only, prints "phone push skipped (--no-push)" and exits 0.
 
 ### Playlist files
 
 - Local: `~/Music/MP3/Playlists/<name>.m3u8`, UTF-8, lines `../<filename>`. The tool records the files it wrote in `.mc-owned`, regenerates only those on each run, and refuses to overwrite a file it does not own.
-- Phone: absolute phone paths taken from `~/Desktop/MP3-recovery/matches.tsv` (columns `filename`, `phone_path`), pushed with `adb push` into `/sdcard/Music/Playlists`. Songs with no phone path are reported and left out of the phone copy only.
+- Phone: absolute phone paths taken from `~/Desktop/MP3-recovery/matches.tsv` (columns `filename`, `phone_path`), pushed with adb into `/sdcard/Music/Playlists`. A `.mc-owned` manifest there records the tool's playlists: owned playlists no longer built are removed, and a same-named file not in the manifest fails the push before anything on the phone changes. Songs with no phone path are reported and left out of the phone copy only.
 
 ## moods.yaml
 

@@ -2,10 +2,10 @@
 
 ## Deferred — must be done before this is usable
 
-- **Real build.** `mc build` has not yet written the playlists into `~/Music/MP3/Playlists`. Until it runs, no playlist files exist.
-- **Phone push.** `mc build` pushes through adb, so the phone must be connected. Confirm the phone's music player opens a pushed `.m3u8` (format, absolute phone paths, Unicode filenames).
+- **Real build: done locally.** `mc build --no-push` has written the 17 playlists into `~/Music/MP3/Playlists`.
+- **Phone push.** Not yet run; it needs the phone connected over adb. Confirm the phone's music player opens a pushed `.m3u8` (format, absolute phone paths, Unicode filenames).
 - **Mood suggestions to adopt.** `mc discover` and `mc review` produce mood candidates. Which ones go into `moods.yaml` as seeded moods is still undecided. Only moods in `moods.yaml` become playlists.
-- **v1 placeholders.** `MP3/Playlists/music-clusterer` in the old OneDrive folder holds only dead v1 placeholders. Remove them once v2 lives in its new location; this needs the owner's OK.
+- **v1 placeholders.** `MP3/Playlists/music-clusterer` in the old OneDrive folder holds only dead v1 placeholders. Remove them once v2 lives in its new location. Deleting files outside the library requires explicit approval first.
 
 ## Intent
 
@@ -29,7 +29,7 @@ Scope decision: recommending new songs that are not in the library is out of sco
 - Similarity comes from audio analysis, not from names or LLM guesses.
 - Few playlists, each clearly distinct. Small playlists (around 5 songs) are fine.
 - The tool proposes new mood candidates by itself. They are named like scenes ("4 a.m., city still awake"), shown with example songs, and become playlists only once approved.
-- Moods are defined by seed songs, so adding a mood later means a name plus 2–5 seed songs.
+- Moods are defined by seed songs, so adding a mood later means a name plus 1 or more seed songs.
 - Re-runs are incremental: only new or changed audio files get analysed.
 
 ## Non-goals
@@ -88,19 +88,19 @@ A was chosen because it is the only approach that groups by actual sound. B is n
 - Name each one from its descriptors and members (short and concrete, via the naming step below), and show it in review before writing it.
 
 ### 3. Mood playlists
-- **Seeded moods** (`moods.yaml`: name, description, 2–5 seed songs). Members are the library songs whose similarity to the seed set is at least a threshold calibrated from the seeds themselves (for example, the lowest leave-one-out seed similarity), with a cap of about 40.
+- **Seeded moods** (`moods.yaml`: name, description, 1 or more seed songs). Members are the library songs whose highest cosine to any seed is at least the threshold, with a cap of 40. With 2 or more seeds the threshold is the larger of the seed-derived threshold (the lowest leave-one-out nearest-seed cosine) and the library floor (the 85th percentile of all library pair cosines, on the same vectors). A 1-seed mood takes the 15 songs nearest its seed.
 - **Discovered moods.**
-  - Cluster on the mood representation.
-  - Score each candidate group for coherence, and drop the weak ones.
+  - Score every song against a fixed list of scene-level atmosphere phrases (CLAP text-audio cosines, standardised per phrase across the library and centred per song); each phrase's top 25 songs form one candidate.
+  - Cohesion gate: drop a candidate whose mean pairwise audio cosine is below the 85th percentile of all library pair cosines.
   - Drop any candidate that overlaps an existing or approved mood by more than 50%.
-  - **Naming step, without an API key or paid API calls:** `discover` writes `candidates.json` for each surviving group, holding only the member song names, the aggregate descriptors and the top-matching atmosphere phrases. The names are written by Claude Code on the existing subscription, in the working session, into `names.json`: a scene-level name plus one line, never an activity or basic-emotion label. Then `review` renders the HTML page from `candidates.json` and `names.json`. If `names.json` is missing for any candidate, `review` fails.
-- **Review.** A generated local HTML page shows each candidate with 5 example songs and its descriptors. Approved ones go into `moods.yaml` as seeded moods, with their seeds. Nothing becomes a playlist without being in `moods.yaml`.
+  - **Naming step, without an API key or paid API calls:** `discover` writes `candidates.json` for each surviving group, holding only the member song names, the aggregate descriptors and the top-matching atmosphere phrases. The names are written by hand into `data/names.json`; no API client is added. Each is a scene-level name plus one line, never an activity or basic-emotion label. Then `review` renders the HTML page from `candidates.json` and `names.json`. If `names.json` is missing for any candidate, `review` fails.
+- **Review.** A generated local HTML page lists the seeded moods from `moods.yaml` with their members and how they were chosen, then shows each candidate with 5 example songs and its descriptors. Approved ones go into `moods.yaml` as seeded moods, with their seeds. Nothing becomes a playlist without being in `moods.yaml`.
 - Overlap between mood playlists and sound-alike playlists is allowed.
 
 ### 4. Output
 - Write `.m3u8` (UTF-8) into `MP3/Playlists/`, with paths relative to that folder (`../Artist - Title.mp3`).
 - Write phone copies with paths that are valid on the phone, using the exact phone path per file from the restore's matches list, and push them with adb.
-- Every run fully regenerates the playlists the tool owns, and never touches other files in `Playlists/`.
+- Every run fully regenerates the playlists the tool owns, and never touches other files in `Playlists/`. Ownership is recorded in a `.mc-owned` manifest, both in `MP3/Playlists/` and in the phone's `/sdcard/Music/Playlists`; this manifest is the one non-`.m3u8` file the tool writes there. A same-named file not in the manifest is never overwritten: the run fails before changing anything.
 
 ### 5. Commands
 - `analyze`: incremental embedding.
@@ -131,8 +131,9 @@ A was chosen because it is the only approach that groups by actual sound. B is n
     - Discovery proposes its name and extra seeds, and it is approved like the other candidates.
   - A seed in `moods.yaml` that matches no file, or more than one, is an error.
 - **Seed count and thresholds.**
-  - A mood has at least 1 seed. With 2 or more seeds its members are the songs at or above the nearest-seed threshold; a 1-seed mood takes the 15 songs nearest its seed. Every mood is capped at 40.
-  - The membership threshold is calibrated on the library song set itself, not the seeds only. For example, the similarity of the k-th nearest neighbour across the library, or a percentile of seed-to-library similarities. The builder picks and documents the rule, and it must hold for 3 to 5 seeds.
+  - A mood has at least 1 seed. A 1-seed mood takes the 15 songs nearest its seed. Every mood is capped at 40.
+  - With 2 or more seeds the threshold is max(seed-derived threshold, library floor). The seed-derived threshold is the lowest cosine any seed has to its nearest other seed. The library floor is the 85th percentile of all library pair cosines on the vectors membership uses, computed as the discovery cohesion gate computes its threshold. The floor stops two dissimilar seeds from admitting most of the library, which would leave the cap alone to decide membership.
+  - `mc build` prints, for each mood, the threshold, how many songs passed it and how many were kept.
 - **Overlap between seeded moods.** When two moods exceed 50% overlap after membership:
   - Each contested song goes to the mood it is closer to, so overlap only falls.
   - If the moods' own seeds are so close that the result still exceeds 50%, `build` fails and names the pair, which is a signal to merge or re-seed.

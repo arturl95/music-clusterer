@@ -27,7 +27,6 @@ __pycache__/
 
 # OS
 .DS_Store
-.superpowers/
 .env
 data/
 .venv/
