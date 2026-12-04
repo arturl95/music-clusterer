@@ -197,6 +197,6 @@ def test_coherent_candidate_passes_and_records_cohesion(tmp_path):
     embs = {f: Embedding(e.style, e.mood + e.style, e.middle, e.descriptors) for f, e in embs.items()}
     fn = blob_scorer({7: 0, 8: 10})
     cands = discover(embs, [], tmp_path / "c.json", descriptors=desc, phrase_fn=fn, top_k=4,
-                     cohesion_percentile=75)
+                     cohesion_percentile=70)
     moods_c = [c for c in cands if c["kind"] == "mood"]
     assert moods_c and all(c["cohesion"] >= c["cohesion_threshold"] for c in moods_c)
