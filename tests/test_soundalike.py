@@ -59,3 +59,28 @@ def test_zero_vector_raises():
     embs["zero.mp3"] = np.zeros(32)
     with pytest.raises(ValueError, match="zero-length"):
         soundalike_groups(embs)
+
+
+def test_oversized_blob_is_split_to_at_most_40():
+    rng = np.random.default_rng(1)
+    dim = 16
+    embs = {}
+    # One dense cloud of 120 songs made of three sub-blobs close to each other.
+    for sub in range(3):
+        centre = np.zeros(dim)
+        centre[0] = 10.0
+        centre[1 + sub] = 1.5
+        for i in range(40):
+            embs[f"big{sub}_{i}.mp3"] = centre + rng.normal(0, 0.05, dim)
+    groups = soundalike_groups(embs)
+    assert groups and all(5 <= len(g) <= 40 for g in groups)
+    flat = [f for g in groups for f in g]
+    assert len(flat) == len(set(flat))
+    assert len(groups) >= 3
+
+
+def test_no_group_over_max_size_on_structureless_cloud():
+    rng = np.random.default_rng(2)
+    embs = {f"s{i}.mp3": rng.normal(0, 1.0, 8) + np.array([20.0] + [0] * 7) for i in range(200)}
+    groups = soundalike_groups(embs, max_size=40)
+    assert all(len(g) <= 40 for g in groups)

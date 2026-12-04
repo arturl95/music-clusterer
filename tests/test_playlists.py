@@ -82,7 +82,7 @@ def _emb(v):
 
 def test_build_fails_listing_all_problems():
     embs = {f"{i}.mp3": _emb([1, i * 0.01]) for i in range(6)}
-    moods = [Mood(None, ["0.mp3"], None), Mood("ok", ["0.mp3", "1.mp3"], None)]
+    moods = [Mood(None, ["0.mp3"], None), Mood("ok", [], None)]
     with pytest.raises(ValueError) as e:
         pl.build_playlists(embs, moods, {})
     msg = str(e.value)

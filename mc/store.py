@@ -25,9 +25,18 @@ def _unpack(b: bytes) -> np.ndarray:
     return np.frombuffer(b, dtype=np.float32).copy()
 
 
+class StampError(RuntimeError):
+    pass
+
+
 class Store:
-    def __init__(self, db: Path):
+    """Embedding cache. With `stamp` (a description of the embedding pipeline:
+    model and window/decode parameters), the store refuses to open if it holds
+    rows made under a different or unrecorded pipeline."""
+
+    def __init__(self, db: Path, stamp: str | None = None):
         self.conn = sqlite3.connect(db)
+        self.conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS embeddings (
                 filename TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL,
@@ -35,6 +44,27 @@ class Store:
                 middle BLOB NOT NULL, descriptors TEXT NOT NULL,
                 PRIMARY KEY (filename, model))"""
         )
+        self.conn.commit()
+        if stamp is not None:
+            self._check_stamp(db, stamp)
+
+    def _check_stamp(self, db: Path, stamp: str) -> None:
+        row = self.conn.execute("SELECT value FROM meta WHERE key='pipeline'").fetchone()
+        if row is not None:
+            if row[0] != stamp:
+                self.conn.close()
+                raise StampError(f"{db} was made with pipeline {row[0]!r}, not {stamp!r}; "
+                                 "delete it and run `mc analyze` to re-embed")
+            return
+        (n,) = self.conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
+        if n:
+            self.conn.close()
+            raise StampError(f"{db} holds {n} embeddings with no pipeline stamp; verify them "
+                             "(scripts/stamp_cache.py) or delete it")
+        self.set_stamp(stamp)
+
+    def set_stamp(self, stamp: str) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('pipeline', ?)", (stamp,))
         self.conn.commit()
 
     def get(self, track: Track, model: str) -> Embedding | None:

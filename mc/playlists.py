@@ -7,7 +7,7 @@ from pathlib import Path
 
 from mc import config
 from mc.discover import members_hash
-from mc.moods import MIN_SEEDS, Mood, members, resolve_overlaps
+from mc.moods import Mood, members, resolve_overlaps
 from mc.soundalike import soundalike_groups
 from mc.store import Embedding
 
@@ -131,8 +131,8 @@ def build_playlists(embs: dict[str, Embedding], moods: list[Mood],
     """Name -> filenames for every mood and sound-alike group, plus the reassignment log."""
     problems = []
     for i, m in enumerate(moods, 1):
-        if len(m.seeds) < MIN_SEEDS:
-            problems.append(f"mood #{i} ({m.name!r}) has {len(m.seeds)} seeds, needs {MIN_SEEDS}")
+        if not m.seeds:
+            problems.append(f"mood #{i} ({m.name!r}) has no seeds")
         if not m.name:
             problems.append(f"mood #{i} has no name in moods.yaml")
     style_vecs = {f: e.style for f, e in embs.items()}

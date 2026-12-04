@@ -10,6 +10,16 @@ from mc.library import ScanResult, scan
 from mc.store import Store
 
 
+N_WINDOWS = 3
+WINDOW_SECONDS = 30.0
+
+
+def pipeline_stamp(embedder: Embedder) -> str:
+    """Everything besides the audio file that decides what an embedding contains."""
+    return (f"model={embedder.name};sr={embedder.sr};windows={N_WINDOWS}x{WINDOW_SECONDS:g}s;"
+            "middle=window2;fields=v1")
+
+
 @dataclass
 class AnalyzeReport:
     new: int
@@ -35,7 +45,7 @@ def analyze(library: Path, store: Store, embedder: Embedder, ignore: set[str],
     report = AnalyzeReport(new=0, cached=cached, failed={}, scan=result)
     for i, track in enumerate(todo, 1):
         try:
-            windows = decode_windows(track.path, embedder.sr)
+            windows = decode_windows(track.path, embedder.sr, N_WINDOWS, WINDOW_SECONDS)
             # Window 2 of 3 is centred at duration/2, i.e. the middle window.
             emb = embedder.embed(windows, windows[1])
             store.put(track, embedder.name, emb)

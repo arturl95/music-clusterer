@@ -35,7 +35,7 @@
 - Library audio never leaves the machine. Only 30 s Deezer previews of candidates are downloaded.
 - Sound-alike playlists: minimum 5 songs, disjoint (0% overlap).
 - Mood playlists:
-  - each mood needs ≥3 seeds (a 2-seed mood is allowed in eval only);
+  - a mood has at least 1 seed; with 2 or more seeds, members are the songs at or above the nearest-seed threshold, and a 1-seed mood takes the 15 songs nearest its seed;
   - cap of 40 members;
   - pairwise Jaccard ≤ 0.5 after resolution, otherwise fail and name the pair.
 - Model acceptance: at least 75% of held-out seeds rank in the top 20.

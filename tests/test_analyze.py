@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 
 from mc import cli, config, library
-from mc.analyze import analyze
-from mc.store import Embedding, Store
+from mc.analyze import analyze, pipeline_stamp
+from mc.store import Embedding, StampError, Store
 
 
 class FakeEmbedder:
@@ -65,7 +65,7 @@ def test_analyze_never_opens_dataless(lib, tmp_path, monkeypatch):
     monkeypatch.setattr(library, "is_dataless", lambda p: p.name == "b.wav")
     opened = []
     real = analyze_mod.decode_windows
-    monkeypatch.setattr(analyze_mod, "decode_windows", lambda p, sr: opened.append(p.name) or real(p, sr))
+    monkeypatch.setattr(analyze_mod, "decode_windows", lambda p, *a: opened.append(p.name) or real(p, *a))
     with Store(tmp_path / "s.db") as store:
         report = analyze(lib, store, FakeEmbedder(), set())
     assert report.scan.dataless == ["b.wav"]
@@ -91,6 +91,7 @@ def _config(monkeypatch, tmp_path, lib):
     monkeypatch.setattr(config, "MOODS_FILE", moods)
     monkeypatch.setattr(config, "EMBEDDINGS_DB", tmp_path / "s.db")
     monkeypatch.setattr(cli, "DEFAULT_MODEL", "fake")
+    monkeypatch.setitem(cli.EMBEDDERS, "fake", FakeEmbedder)
 
 
 def test_load_analysis_requires_analyze(lib, tmp_path, monkeypatch):
@@ -102,7 +103,7 @@ def test_load_analysis_requires_analyze(lib, tmp_path, monkeypatch):
 def test_load_analysis_after_analyze(lib, tmp_path, monkeypatch):
     _config(monkeypatch, tmp_path, lib)
     emb = FakeEmbedder()
-    with Store(config.EMBEDDINGS_DB) as store:
+    with Store(config.EMBEDDINGS_DB, pipeline_stamp(emb)) as store:
         analyze(lib, store, emb, set())
     embs, descriptors, moods = cli._load_analysis(emb)
     assert set(embs) == {"a.wav", "b.wav"} == set(descriptors)
@@ -120,3 +121,32 @@ def test_cli_analyze_exit_codes(lib, tmp_path, monkeypatch, capsys):
         cli.main(["analyze"])
     assert e.value.code == 1
     assert "failed: bad.mp3" in capsys.readouterr().out
+
+
+def test_stamped_store_hits_cache_when_stamp_matches(lib, tmp_path):
+    emb = FakeEmbedder()
+    stamp = pipeline_stamp(emb)
+    with Store(tmp_path / "s.db", stamp) as store:
+        assert analyze(lib, store, emb, set()).new == 2
+    with Store(tmp_path / "s.db", stamp) as store:
+        report = analyze(lib, store, emb, set())
+    assert (report.new, report.cached) == (0, 2)
+
+
+def test_stamp_mismatch_raises_and_does_not_reembed(lib, tmp_path):
+    emb = FakeEmbedder()
+    with Store(tmp_path / "s.db", pipeline_stamp(emb)) as store:
+        analyze(lib, store, emb, set())
+    other = FakeEmbedder()
+    other.sr = 22050
+    with pytest.raises(StampError, match="pipeline"):
+        Store(tmp_path / "s.db", pipeline_stamp(other))
+    assert len(emb.calls) == 2
+
+
+def test_unstamped_store_with_rows_raises(lib, tmp_path):
+    emb = FakeEmbedder()
+    with Store(tmp_path / "s.db") as store:
+        analyze(lib, store, emb, set())
+    with pytest.raises(StampError, match="no pipeline stamp"):
+        Store(tmp_path / "s.db", pipeline_stamp(emb))

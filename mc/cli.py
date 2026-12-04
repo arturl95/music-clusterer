@@ -5,9 +5,9 @@ import unicodedata
 
 from mc import config, library
 from mc import playlists as pl
-from mc.analyze import analyze
+from mc.analyze import analyze, pipeline_stamp
 from mc.discover import discover
-from mc.embed import DEFAULT_MODEL, descriptor_dict, get_embedder, phrase_fn_for
+from mc.embed import DEFAULT_MODEL, EMBEDDERS, descriptor_dict, get_embedder, phrase_fn_for
 from mc.moods import load_moods
 from mc.review import render_review
 from mc.store import Store
@@ -40,7 +40,7 @@ def cmd_analyze(args) -> int:
     def progress(i: int, n: int, name: str) -> None:
         print(f"[{i}/{n}] {name}", flush=True)
 
-    with Store(config.EMBEDDINGS_DB) as store:
+    with Store(config.EMBEDDINGS_DB, pipeline_stamp(embedder)) as store:
         report = analyze(config.LIBRARY, store, embedder, ignore, progress)
     print(f"model={embedder.name} new={report.new} cached={report.cached} failed={len(report.failed)} "
           f"dataless={len(report.scan.dataless)} missing_tags={len(report.scan.missing_tags)}")
@@ -63,7 +63,7 @@ def _load_embeddings():
     if result.dataless:
         raise RuntimeError(f"{len(result.dataless)} dataless files are not in ignore.txt, e.g. {result.dataless[0]!r}")
     embs = {}
-    with Store(config.EMBEDDINGS_DB) as store:
+    with Store(config.EMBEDDINGS_DB, pipeline_stamp(EMBEDDERS[DEFAULT_MODEL])) as store:
         for track in result.tracks:
             emb = store.get(track, DEFAULT_MODEL)
             if emb is None:
@@ -77,8 +77,8 @@ def _load_embeddings():
 
 def _load_analysis(embedder=None):
     """Return (embs, descriptors, moods) from the analysed library."""
-    embs, moods = _load_embeddings()
     embedder = embedder or get_embedder(DEFAULT_MODEL)
+    embs, moods = _load_embeddings()
     descriptors = {f: descriptor_dict(e, embedder) for f, e in embs.items()}
     return embs, descriptors, moods
 

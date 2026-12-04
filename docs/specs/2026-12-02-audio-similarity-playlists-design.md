@@ -143,7 +143,7 @@ A was chosen because it is the only approach that groups by actual sound. B is u
     - Discovery proposes its name and extra seeds, and it is approved like the other candidates.
   - A seed in `moods.yaml` that matches no file, or more than one, is an error.
 - **Seed count and thresholds.**
-  - An approved mood needs at least 3 seeds. Discovery supplies the missing seeds for Intimate and Bambola as candidates to approve.
+  - A mood has at least 1 seed. With 2 or more seeds its members are the songs at or above the nearest-seed threshold; a 1-seed mood takes the 15 songs nearest its seed. Every mood is capped at 40.
   - The membership threshold is calibrated on the library song set itself, not the seeds only. For example, the similarity of the k-th nearest neighbour across the library, or a percentile of seed-to-library similarities. The builder picks and documents the rule, and it must hold for 3 to 5 seeds.
 - **Overlap between seeded moods.** When two moods exceed 50% overlap after membership:
   - Each contested song goes to the mood it is closer to, so overlap only falls.

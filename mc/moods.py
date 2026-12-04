@@ -1,12 +1,11 @@
 import unicodedata
 from dataclasses import dataclass
-from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 import yaml
 
-MIN_SEEDS = 3
+SINGLE_SEED_SIZE = 15
 
 
 class OverlapError(Exception):
@@ -69,8 +68,8 @@ def _unit(v: np.ndarray) -> np.ndarray:
 
 
 def _seed_vectors(mood: Mood, embs: dict[str, np.ndarray]) -> np.ndarray:
-    if len(mood.seeds) < MIN_SEEDS:
-        raise ValueError(f"mood {mood.name!r} has {len(mood.seeds)} seeds; needs at least {MIN_SEEDS} seeds")
+    if not mood.seeds:
+        raise ValueError(f"mood {mood.name!r} has no seeds")
     for s in mood.seeds:
         if s not in embs:
             raise KeyError(f"seed has no embedding: {s!r}")
@@ -78,8 +77,11 @@ def _seed_vectors(mood: Mood, embs: dict[str, np.ndarray]) -> np.ndarray:
 
 
 def threshold(mood: Mood, embs: dict[str, np.ndarray]) -> float:
-    """Leave-one-out: each seed's cosine to its nearest other seed; the lowest of those."""
+    """Leave-one-out: each seed's cosine to its nearest other seed; the lowest of those.
+    Needs at least 2 seeds."""
     vecs = _seed_vectors(mood, embs)
+    if len(vecs) < 2:
+        raise ValueError(f"mood {mood.name!r} has one seed; a threshold needs at least 2")
     sims = vecs @ vecs.T
     np.fill_diagonal(sims, -np.inf)
     return float(sims.max(axis=1).min())
@@ -92,9 +94,13 @@ def members(mood: Mood, embs: dict[str, np.ndarray], cap: int = 40) -> list[tupl
     vecs = _seed_vectors(mood, embs)
     if len(mood.seeds) > cap:
         raise ValueError(f"mood {mood.name!r} has {len(mood.seeds)} seeds, more than cap {cap}")
-    limit = threshold(mood, embs)
     seeds = set(mood.seeds)
     scored = [(name, float((vecs @ _unit(v)).max())) for name, v in embs.items()]
+    if len(seeds) == 1:
+        # A single seed gives no threshold: take the songs nearest to it, seed included.
+        ranked = sorted(scored, key=lambda t: (-t[1], t[0]))
+        return ranked[:min(SINGLE_SEED_SIZE, cap)]
+    limit = threshold(mood, embs)
     chosen = [(n, s) for n, s in scored if n in seeds or s >= limit]
     chosen.sort(key=lambda t: (-t[1], t[0]))
     kept_seeds = [t for t in chosen if t[0] in seeds]
@@ -106,11 +112,10 @@ def resolve_overlaps(
     playlists: dict[str, list[tuple[str, float]]],
     *,
     seeds: dict[str, set[str]],
-    max_jaccard: float = 0.5,
 ) -> tuple[dict[str, list[tuple[str, float]]], list[str]]:
     """Give every song in several playlists to the playlist where its score is
     highest. A seed stays in its own mood. Ties and seeds shared by two moods
-    raise OverlapError. Raises OverlapError if a pair is still above max_jaccard."""
+    raise OverlapError."""
     for mood in playlists:
         if mood not in seeds:
             raise ValueError(f"no seeds entry for mood {mood!r}")
@@ -140,9 +145,7 @@ def resolve_overlaps(
         mood: [(s, sc) for s, sc in items if winner.get(s, mood) == mood]
         for mood, items in playlists.items()
     }
-    for a, b in combinations(resolved, 2):
-        sa, sb = {s for s, _ in resolved[a]}, {s for s, _ in resolved[b]}
-        union = sa | sb
-        if union and len(sa & sb) / len(union) > max_jaccard:
-            raise OverlapError((a, b))
+    # Every contested song went to one winner, so the playlists are disjoint.
+    all_songs = [s for items in resolved.values() for s, _ in items]
+    assert len(all_songs) == len(set(all_songs)), "resolved playlists overlap"
     return resolved, log

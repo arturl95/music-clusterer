@@ -43,13 +43,32 @@ def test_load_moods_mapping_form_and_null_name(tmp_path):
     assert mood.name is None and mood.description == "x"
 
 
-def test_mood_requires_three_seeds_for_build():
-    mood = Mood("m", ["a", "b"], None)
+def test_threshold_needs_two_seeds_and_members_needs_one():
     embs = {"a": np.array([1.0, 0]), "b": np.array([0.9, 0.1])}
-    with pytest.raises(ValueError, match="3 seeds"):
-        members(mood, embs)
-    with pytest.raises(ValueError, match="3 seeds"):
-        threshold(mood, embs)
+    with pytest.raises(ValueError, match="one seed"):
+        threshold(Mood("m", ["a"], None), embs)
+    with pytest.raises(ValueError, match="no seeds"):
+        members(Mood("m", [], None), embs)
+
+
+def test_one_seed_mood_takes_nearest_15_seed_included():
+    embs = {"s": _angle(0)}
+    for i in range(60):
+        embs[f"t{i:02d}"] = _angle(1 + i)
+    out = members(Mood("m", ["s"], None), embs)
+    names = [n for n, _ in out]
+    assert len(out) == 15 and names[0] == "s"
+    assert set(names[1:]) == {f"t{i:02d}" for i in range(14)}
+
+
+def test_two_seed_mood_uses_nearest_seed_threshold():
+    embs = {"a": _angle(0), "b": _angle(10)}
+    for i in range(10):
+        embs[f"near{i}"] = _angle(3 + i * 0.1)
+    embs["far"] = _angle(60)
+    out = members(Mood("m", ["a", "b"], None), embs)
+    names = {n for n, _ in out}
+    assert {"a", "b"} <= names and "far" not in names and len(names) == 12
 
 
 def test_missing_seed_embedding_raises():
@@ -162,3 +181,23 @@ def test_non_string_seed_raises(tmp_path):
     f.write_text("- name: A\n  seeds:\n    - 123\n    - b.mp3\n", encoding="utf-8")
     with pytest.raises(ValueError, match="not a string"):
         load_moods(f, {"123", "b.mp3"})
+
+
+def test_duplicate_seed_raises(tmp_path):
+    f = tmp_path / "m.yaml"
+    f.write_text("- name: A\n  seeds:\n    - a.mp3\n    - a.mp3\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="twice"):
+        load_moods(f, {"a.mp3"})
+
+
+@pytest.mark.parametrize("text,match", [
+    ("moods: 5\n", "expected a list"),
+    ("other: []\n", "'moods' key"),
+    ("- name: A\n  seeds: a.mp3\n", "'seeds' list"),
+    ("- just a string\n", "'seeds' list"),
+])
+def test_moods_shape_errors_raise(tmp_path, text, match):
+    f = tmp_path / "m.yaml"
+    f.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=match):
+        load_moods(f, {"a.mp3"})

@@ -7,7 +7,7 @@ from typing import Callable
 
 import numpy as np
 
-from mc.moods import MIN_SEEDS, Mood, members
+from mc.moods import Mood, members
 from mc.soundalike import soundalike_groups
 from mc.store import Embedding
 
@@ -15,7 +15,6 @@ MAX_JACCARD = 0.5
 N_EXAMPLES = 5
 N_PHRASES = 5
 N_TAGS = 5
-N_SEED_SUGGESTIONS = 10
 
 # Scene-level atmospheres only; never activities or basic emotions.
 ATMOSPHERE_PHRASES = [
@@ -125,7 +124,8 @@ def _candidate(cid: str, kind: str, files: list[str], vecs: dict[str, np.ndarray
 def discover(embs: dict[str, Embedding], moods: list[Mood], out: Path, *,
              descriptors: dict[str, dict], phrase_fn: PhraseFn | None = None) -> list[dict]:
     """Propose mood candidates (clusters of mood vectors), sound-alike candidates
-    (clusters of style vectors) and extra seeds for moods with too few seeds.
+    (clusters of style vectors). A mood candidate that overlaps an existing mood
+    (Jaccard > MAX_JACCARD) is dropped.
     Writes the list to `out` and returns it."""
     missing = sorted(set(embs) - set(descriptors))
     if missing:
@@ -135,7 +135,7 @@ def discover(embs: dict[str, Embedding], moods: list[Mood], out: Path, *,
 
     existing = [
         {m for m, _ in members(mood, mood_vecs)}
-        for mood in moods if len(mood.seeds) >= MIN_SEEDS
+        for mood in moods
     ]
 
     def novel(group: list[str]) -> bool:
@@ -148,26 +148,6 @@ def discover(embs: dict[str, Embedding], moods: list[Mood], out: Path, *,
     sound_groups = soundalike_groups(style_vecs)
     for n, group in enumerate(sound_groups, 1):
         candidates.append(_candidate(f"sound-{n}", "soundalike", group, style_vecs, descriptors, phrase_fn))
-
-    for i, mood in enumerate(moods, 1):
-        if len(mood.seeds) >= MIN_SEEDS:
-            continue
-        if not mood.seeds:
-            raise ValueError(f"mood #{i} ({mood.name!r}) has no seeds to extend")
-        for s in mood.seeds:
-            if s not in mood_vecs:
-                raise KeyError(f"seed has no embedding: {s!r}")
-        seed_unit = _unit_rows([mood_vecs[s] for s in mood.seeds])
-        others = [f for f in mood_vecs if f not in set(mood.seeds)]
-        other_unit = _unit_rows([mood_vecs[f] for f in others])
-        # Highest cosine to any one seed, as in mc.moods.members.
-        sims = (other_unit @ seed_unit.T).max(axis=1)
-        order = sorted(range(len(others)), key=lambda k: (-float(sims[k]), others[k]))
-        picked = [others[k] for k in order[:N_SEED_SUGGESTIONS]]
-        candidates.append(_candidate(
-            f"seed-{i}-suggestions", "seed-suggestion", picked, mood_vecs, descriptors,
-            phrase_fn, mood=mood.name, seeds=list(mood.seeds),
-        ))
 
     Path(out).write_text(json.dumps(candidates, ensure_ascii=False, indent=2), encoding="utf-8")
     return candidates
