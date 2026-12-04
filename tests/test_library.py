@@ -76,3 +76,11 @@ def test_env_missing_raises(monkeypatch):
     monkeypatch.delenv("MC_NOPE_XYZ", raising=False)
     with pytest.raises(KeyError, match="MC_NOPE_XYZ"):
         config.env("MC_NOPE_XYZ")
+
+
+def test_scan_ignore_entries_need_not_exist(tmp_path, fake_dataless, monkeypatch):
+    monkeypatch.setattr(library, "_read_tags", lambda p: ("A", "T"))
+    make(tmp_path, "a.mp3")
+    res = library.scan(tmp_path, {"gone.mp3", "also gone.m4a"})
+    assert [t.filename for t in res.tracks] == ["a.mp3"]
+    assert res.ignored == [] and res.dataless == []

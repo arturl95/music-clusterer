@@ -1,14 +1,25 @@
+import os
 import subprocess
 from pathlib import Path
 
 import numpy as np
+
+from mc.library import SF_DATALESS
 
 FFMPEG = "ffmpeg"
 FFPROBE = "ffprobe"
 MIN_DURATION = 1.0
 
 
+def _require_local(path: Path) -> None:
+    """Raise before any read if the file's content is not on local disk."""
+    if os.stat(path).st_flags & SF_DATALESS:
+        raise OSError(f"{Path(path).name} is dataless (content not on local disk); not opening it")
+
+
 def _run(cmd: list[str], path: Path) -> bytes:
+    # Checked before every ffmpeg/ffprobe call: a file can turn dataless mid-run.
+    _require_local(path)
     proc = subprocess.run(cmd, capture_output=True)
     if proc.returncode != 0:
         stderr = proc.stderr.decode("utf-8", errors="replace").strip()

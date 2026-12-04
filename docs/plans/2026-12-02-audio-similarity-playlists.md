@@ -29,7 +29,7 @@
 
 ## Global Constraints
 
-- Library: `/Users/artur/Library/CloudStorage/OneDrive-LusSolutionsOÜ/Desktop/Artur/MP3`. It is read-only for the tool, except `Playlists/*.m3u8` that the tool owns.
+- Library: `~/Music/MP3`. It is read-only for the tool, except `Playlists/*.m3u8` that the tool owns.
 - Never read the content of a dataless file. Detect it with `os.stat(p).st_flags & 0x40000000` (SF_DATALESS).
 - No fallbacks. Any unanalysable file that is not in `ignore.txt` makes the command exit 1, after printing a report.
 - Library audio never leaves the machine. Only 30 s Deezer previews of candidates are downloaded.

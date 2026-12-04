@@ -52,10 +52,10 @@ For every playlist, the tool also suggests **new songs not in the library** that
 ## Constraints
 
 - Machine: macOS, `uname -m` = x86_64 (it may be Intel or Rosetta; check). Assume no GPU acceleration. The full-library analysis should finish in a few hours at most on CPU, and incremental runs should take minutes.
-- Library: one flat folder `~/Library/CloudStorage/OneDrive-LusSolutionsOÜ/Desktop/Artur/MP3` of about 1,400 files: mostly mp3, plus a few wma, flac and m4a.
+- Library: one flat folder `~/Music/MP3` of about 1,400 files: mostly mp3, plus a few wma, flac and m4a.
   - Names follow `Artist - Title.ext`, and some contain Cyrillic or CJK characters.
   - Some are YouTube rips with talking or silent intros.
-  - The folder is still inside the OneDrive mount; its cloud account no longer exists.
+  - The folder holds real local files outside OneDrive. Inside the OneDrive mount the File Provider evicted files to dataless placeholders while they were being analysed, so the library was moved out of it. The 25 lost songs are not in the folder.
 - Phone: Galaxy S23 Ultra. The same files live in `/sdcard/Music` (1,328) and `/sdcard/Download/Music` (18), with identical filenames, and adb access works.
 - Code lives in `~/Desktop/projektid/music-clusterer` (GitHub `arturl95/music-clusterer`, outside OneDrive). v2 replaces v1's code. v1 stays in git history.
 - Python. No fallbacks: errors fail loudly.

@@ -46,3 +46,29 @@ def test_decode_error_names_file(tmp_path):
         decode_windows(f, SR)
     assert "corrupt.mp3" in str(e.value)
     assert len(str(e.value).split(":", 1)[1].strip()) > 0
+
+
+def test_dataless_file_never_opened(tmp_path, monkeypatch):
+    import os
+    import types
+
+    import mc.audio as audio
+
+    f = make_sine(tmp_path / "cloud.wav", 60)
+    real_stat = os.stat
+
+    def fake_stat(p, *a, **kw):
+        st = real_stat(p, *a, **kw)
+        if Path(p) == f:
+            return types.SimpleNamespace(st_flags=st.st_flags | 0x40000000, st_size=st.st_size)
+        return st
+
+    def no_subprocess(*a, **kw):
+        raise AssertionError("ffmpeg/ffprobe must not run on a dataless file")
+
+    monkeypatch.setattr(audio.os, "stat", fake_stat)
+    monkeypatch.setattr(audio.subprocess, "run", no_subprocess)
+    with pytest.raises(OSError, match="cloud.wav.*dataless"):
+        decode_windows(f, SR)
+    with pytest.raises(OSError, match="cloud.wav.*dataless"):
+        decode_middle(f, SR)

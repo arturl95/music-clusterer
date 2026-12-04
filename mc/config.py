@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-LIBRARY = Path.home() / "Library/CloudStorage/OneDrive-LusSolutionsOÜ/Desktop/Artur/MP3"
+LIBRARY = Path.home() / "Music/MP3"
 DATA_DIR = REPO / "data"
 IGNORE_FILE = REPO / "ignore.txt"
 
