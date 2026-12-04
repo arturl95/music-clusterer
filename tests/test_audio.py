@@ -72,3 +72,21 @@ def test_dataless_file_never_opened(tmp_path, monkeypatch):
         decode_windows(f, SR)
     with pytest.raises(OSError, match="cloud.wav.*dataless"):
         decode_middle(f, SR)
+
+
+def test_vbr_header_overstating_duration(tmp_path):
+    # VBR mp3 without a Xing header: ffprobe estimates the duration from the
+    # first (silent, low-bitrate) frames and overstates it (about 73 s for 60 s).
+    f = tmp_path / "vbr.mp3"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=5",
+         "-f", "lavfi", "-i", "anoisesrc=d=55:r=44100",
+         "-filter_complex", "[0][1]concat=n=2:v=0:a=1",
+         "-c:a", "libmp3lame", "-q:a", "9", "-write_xing", "0", str(f)],
+        check=True,
+    )
+    from mc.audio import probe_duration
+
+    assert abs(probe_duration(f) - 60.0) < 0.2
+    windows = decode_windows(f, SR)
+    assert all(abs(len(w) - 30 * SR) <= SR // 100 for w in windows)

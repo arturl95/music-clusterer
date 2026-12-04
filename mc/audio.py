@@ -7,7 +7,6 @@ import numpy as np
 from mc.library import SF_DATALESS
 
 FFMPEG = "ffmpeg"
-FFPROBE = "ffprobe"
 MIN_DURATION = 1.0
 
 
@@ -27,17 +26,25 @@ def _run(cmd: list[str], path: Path) -> bytes:
     return proc.stdout
 
 
+DURATION_SR = 1000
+
+
 def probe_duration(path: Path) -> float:
+    """Exact duration in seconds, from decoding the first audio stream.
+
+    Container metadata is not used: VBR mp3s without a Xing header report a
+    duration estimated from the first frames' bitrate, which can be far off
+    (one library file claims 369 s and holds 189 s), and windows placed from
+    it fall past the end of the audio."""
     out = _run(
-        [FFPROBE, "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+        [FFMPEG, "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1",
+         "-ar", str(DURATION_SR), "-f", "f32le", "pipe:1"],
         path,
     )
-    text = out.decode().strip()
-    try:
-        return float(text)
-    except ValueError:
-        raise RuntimeError(f"ffprobe returned no duration for {path.name}: {text!r}")
+    samples = len(out) // 4
+    if samples == 0:
+        raise RuntimeError(f"ffmpeg decoded no audio from {path.name}")
+    return samples / DURATION_SR
 
 
 def _decode(path: Path, sr: int, start: float, length: float) -> np.ndarray:
