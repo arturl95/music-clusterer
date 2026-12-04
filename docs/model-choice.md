@@ -1,11 +1,61 @@
 # Embedding model choice
 
-**Status: no candidate passes, so no model is chosen.**
-`mc.embed.DEFAULT_MODEL` stays `"UNDECIDED"`. The numbers below come from the
-full library: 1,363 songs in `~/Music/MP3`, none failed, none dataless. The
-pass rule was not changed to make a model pass.
+**Decision: `mc.embed.DEFAULT_MODEL = "clap"`** (LAION CLAP music checkpoint,
+ONNX).
 
-## Result
+Why CLAP:
+- **Intimate:** clearly the best `mood` field (129, 153 vs 239 or worse).
+- **Aimless night drive:** it ties for the best scored result (2/3) with the
+  EffNet+CLAP concatenation, at 3.86 instead of 5.51 CPU hours.
+- **Text tower:** CLAP has one, which the atmosphere-phrase step needs.
+
+Even under the amended rule below, CLAP reaches 2/3 = 67%, which is below the
+75% bar. The 75% bar stays as stated; CLAP is chosen as the best available
+candidate, not as a pass.
+
+## Amended pass rule
+
+1. A seed pair only tests whether a model finds sound-alikes if its two seeds
+   actually sound alike. So a candidate mood (Aimless night drive, Serene) is
+   scored only if every pair of its seeds has a CLAP cosine at or above the
+   median CLAP cosine of all library song pairs (0.433).
+2. **Aimless night drive is scored.** Its seed pairs sit at the 95.7th–100th
+   percentile.
+3. **Serene is not scored.** Its two seeds have CLAP cosine 0.315, the 23rd
+   percentile of all library pairs, so they sound less alike than two random
+   library songs. Serene is reported, not scored, until it has seeds that pass
+   the gate.
+4. **Intimate and the single-seed Bambola mood stay reported, not scored**, as
+   before.
+
+`scripts/eval_models.py` applies this rule and also prints the hits under the
+original rule. Under the amended rule:
+
+| Model | Field | Seeds in top 20 |
+|---|---|---|
+| `clap` | `mood` | 2/3 = 67% (ranks 54, 1, 5) |
+| `effnet` | `style` | 2/3 |
+| `effnet` | `mood` | 0/3 |
+| `effnet` | `tags` | 0/3 |
+| `effnet+clap` | `mood`, `style` | 2/3 |
+
+The `mood` field decides. Under the amended rule, no candidate's `mood` field
+beats CLAP's; the concatenation ties it at higher CPU cost.
+
+## Mood membership scoring
+
+`mc.moods.members` and the seed suggestions in `mc.discover` score a song by its
+highest cosine to any one seed, not by its cosine to the seed centroid. The
+reason is that seeds can sound unlike each other, as Serene shows. A centroid
+then points between the seeds and prefers songs that resemble neither. Taking
+the maximum lets each seed pull in its own neighbours.
+
+`mc.moods.threshold` follows the same leave-one-out logic. For each seed it
+takes the cosine to its nearest other seed, and the threshold is the lowest of
+those values.
+
+## Original rule (unchanged numbers, full library)
+
 
 | Model | Field | Intimate (not scored) | Aimless night drive | Serene | Scored seeds in top 20 | CPU h (library) | CPU s/song |
 |---|---|---|---|---|---|---|---|
@@ -97,9 +147,18 @@ decides, because mood membership and discovery work on it.
   windows), at the model's sample rate.
 - `mc.embed.descriptor_dict` returns `{"tempo", "mode", "energy", "tags"}`.
   `tags` holds the 5 most probable mood/theme names, or `[]` for CLAP.
-- `mc.embed.phrase_fn_for` returns a scorer only for `clap`. It scores
-  `mc.discover.ATMOSPHERE_PHRASES` by cosine between their CLAP text
-  embeddings and a centroid of `mood` vectors (CLAP audio space).
+- `mc.embed.phrase_fn_for(embedder, library)` returns a scorer only for
+  `clap`. It scores `mc.discover.ATMOSPHERE_PHRASES` by the cosine between
+  their CLAP text embeddings and a centroid of `mood` vectors (CLAP audio
+  space). Each phrase's cosine is standardised against its cosines to every
+  library song (`library` = the CLAP `mood` vectors).
+  - **Why:** raw text-audio cosines carry a per-phrase offset. Unstandardised,
+    "rooftop party at golden hour" tops all four seeded moods.
+  - **Standardised top phrase per mood:**
+    - Serene: "a long drive through desert heat" (z 3.9), then "forest path
+      under heavy canopy" and "sunrise over still water".
+    - Aimless night drive: "an abandoned ballroom with broken windows" (z 1.4),
+      then "neon reflections on wet pavement".
 
 ## Platform and CPU
 

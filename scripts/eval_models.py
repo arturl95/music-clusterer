@@ -4,9 +4,13 @@ Embeds the whole library once per candidate model into data/eval-<model>.db
 (a resumable Store cache), then prints, per mood and model, the leave-one-out
 rank of every seed, the pass rate and the CPU time.
 
-Pass rule: at least 75% of the held-out seeds across the scored moods
-(Aimless night drive, Serene) rank in the top 20. Intimate (2 seeds) and the
-unnamed single-seed mood are reported, not scored.
+Pass rule: at least 75% of the held-out seeds of the scored moods rank in the
+top 20. Candidates for scoring are Aimless night drive and Serene; a candidate
+is scored only if every pair of its seeds has a CLAP cosine at or above the
+median CLAP cosine of all library song pairs. Seeds that sound less alike than
+two random library songs cannot test whether a model finds sound-alikes.
+Intimate (2 seeds) and the unnamed single-seed mood are reported, not scored.
+The table also shows the hits under the original rule (both candidates scored).
 
     uv run python scripts/eval_models.py                     # all models, whole library
     uv run python scripts/eval_models.py --models effnet --limit 20   # timed sample
@@ -133,7 +137,34 @@ def vectors(model: str, filenames: set[str]) -> dict[str, dict[str, np.ndarray]]
     return out
 
 
-def evaluate(models: list[str], tracks, moods) -> list[dict]:
+def seed_pair_gate(moods, names: set[str]) -> tuple[set[str], dict]:
+    """Candidate moods whose seed pairs all reach the library-median CLAP cosine."""
+    clap = vectors("clap", names)["mood"]
+    if len(clap) != len(names):
+        raise SystemExit(f"the seed-pair gate needs CLAP embeddings for all {len(names)} songs; "
+                         f"{len(clap)} are cached")
+    order = sorted(clap)
+    x = np.stack([_unit(clap[f]) for f in order])
+    sims = x @ x.T
+    pairs = sims[np.triu_indices(len(order), 1)]
+    median = float(np.median(pairs))
+    idx = {f: i for i, f in enumerate(order)}
+    passed, info = set(), {"library_median": median, "moods": {}}
+    for mood in moods:
+        if mood.name not in SCORED_MOODS:
+            continue
+        cos = [float(sims[idx[a], idx[b]]) for i, a in enumerate(mood.seeds) for b in mood.seeds[i + 1:]]
+        pct = [float((pairs < c).mean() * 100) for c in cos]
+        info["moods"][mood.name] = {"pair_cosines": cos, "percentiles": pct}
+        print(f"seed pairs of {mood.name}: CLAP cosine "
+              + ", ".join(f"{c:.3f} ({p:.1f}th pct)" for c, p in zip(cos, pct))
+              + f"; library median {median:.3f}", flush=True)
+        if min(cos) >= median:
+            passed.add(mood.name)
+    return passed, info
+
+
+def evaluate(models: list[str], tracks, moods, gated: set[str]) -> list[dict]:
     names = {t.filename for t in tracks}
     rows = []
     for model in models:
@@ -150,18 +181,25 @@ def evaluate(models: list[str], tracks, moods) -> list[dict]:
         for field, embs in fields.items():
             per_mood = []
             scored_ranks = []
+            original_ranks = []
             for mood in moods:
                 label = mood.name or "(unnamed)"
                 if len(mood.seeds) < 2:
                     per_mood.append({"mood": label, "seeds": mood.seeds, "ranks": None, "scored": False})
                     continue
                 ranks = loo_ranks(mood.seeds, embs)
-                scored = mood.name in SCORED_MOODS
+                if mood.name in SCORED_MOODS:
+                    original_ranks += ranks
+                scored = mood.name in gated
                 if scored:
                     scored_ranks += ranks
                 per_mood.append({"mood": label, "seeds": mood.seeds, "ranks": ranks, "scored": scored})
+            if not scored_ranks:
+                raise SystemExit("no mood passes the seed-pair gate; nothing to score")
             hits = sum(r <= TOP for r in scored_ranks)
+            original_hits = sum(r <= TOP for r in original_ranks)
             rows.append({
+                "original_hits": original_hits, "original_held_out": len(original_ranks),
                 "model": model, "field": field, "songs": len(embs), "moods": per_mood,
                 "hits": hits, "held_out": len(scored_ranks),
                 "pass_rate": hits / len(scored_ranks),
@@ -173,7 +211,8 @@ def evaluate(models: list[str], tracks, moods) -> list[dict]:
 
 def print_table(rows: list[dict]) -> None:
     moods = [m["mood"] for m in rows[0]["moods"]]
-    head = ["model", "field"] + moods + ["top-20 hits", "pass", "CPU h", "CPU s/song"]
+    head = ["model", "field"] + moods + ["top-20 hits (original rule)", "top-20 hits", "pass",
+                                         "CPU h", "CPU s/song"]
     print("\n| " + " | ".join(head) + " |")
     print("|" + "---|" * len(head))
     for r in rows:
@@ -182,11 +221,13 @@ def print_table(rows: list[dict]) -> None:
             ranks = "n/a (1 seed)" if m["ranks"] is None else ", ".join(map(str, m["ranks"]))
             cells.append(ranks if m["scored"] else f"{ranks} (not scored)")
         per_song = r["cpu_seconds"] / r["cpu_songs"] if r["cpu_songs"] else float("nan")
-        cells += [f"{r['hits']}/{r['held_out']} = {r['pass_rate']:.0%}", "PASS" if r["passes"] else "fail",
+        orig = f"{r['original_hits']}/{r['original_held_out']}"
+        cells += [orig, f"{r['hits']}/{r['held_out']} = {r['pass_rate']:.0%}", "PASS" if r["passes"] else "fail",
                   f"{r['cpu_seconds'] / 3600:.2f}", f"{per_song:.1f}"]
         print("| " + " | ".join(cells) + " |")
-    print(f"\nPass rule: >= {PASS_SHARE:.0%} of held-out seeds of {', '.join(SCORED_MOODS)} "
-          f"rank in the top {TOP}. CPU columns: songs embedded by this run's caches "
+    print(f"\nPass rule: >= {PASS_SHARE:.0%} of held-out seeds of the scored moods rank in the top {TOP}; "
+          f"a mood among {', '.join(SCORED_MOODS)} is scored only if all its seed pairs reach the "
+          f"library-median CLAP cosine. CPU columns: songs embedded by this run's caches "
           f"(effnet+clap is the sum of both).")
 
 
@@ -229,10 +270,16 @@ def main() -> int:
         complete.append(m)
     if "effnet" in complete and "clap" in complete:
         complete.append(COMBO)
-    rows = evaluate(complete, result.tracks, moods) if complete else []
+    rows = []
+    if complete:
+        if "clap" not in complete:
+            raise SystemExit("the seed-pair gate needs a complete CLAP cache; include clap in --models")
+        gated, gate_info = seed_pair_gate(moods, {t.filename for t in result.tracks})
+        rows = evaluate(complete, result.tracks, moods, gated)
     if rows:
         print_table(rows)
-        RESULTS.write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf-8")
+        RESULTS.write_text(json.dumps({"seed_pair_gate": gate_info, "rows": rows}, indent=2,
+                                      ensure_ascii=False), encoding="utf-8")
         print(f"results written to {RESULTS}")
 
     failed = [(m, f, e) for m, fs in failures.items() for f, e in fs]

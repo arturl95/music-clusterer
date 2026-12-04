@@ -125,3 +125,22 @@ def test_phrases_are_scenes():
     banned = ("gym", "workout", "happy", "sad")
     assert all(b not in p.split() for p in ATMOSPHERE_PHRASES for b in banned)
     assert 20 <= len(ATMOSPHERE_PHRASES) <= 30
+
+
+def test_seed_suggestions_follow_each_seed(tmp_path):
+    # Two seeds from different mood blobs (m0, m2) plus songs that sit halfway
+    # between the blobs. A seed centroid would rank the halfway songs first;
+    # max cosine to any one seed ranks each seed's own neighbours first.
+    embs, desc = _data()
+    for k in range(3):
+        mood = np.zeros(DIM)
+        mood[1] = mood[21] = 10.0
+        name = f"between_{k}.mp3"
+        embs[name] = Embedding(np.ones(DIM), mood, np.ones(DIM), {})
+        desc[name] = {"tempo": 100.0, "mode": "major", "energy": 0.5, "tags": []}
+    mood = Mood("m", ["s0m0_0.mp3", "s0m2_0.mp3"], None)
+    cands = discover(embs, [mood], tmp_path / "c.json", descriptors=desc)
+    [s] = [c for c in cands if c["kind"] == "seed-suggestion"]
+    labels = [_label(f, "mood") for f in s["members"]]
+    assert set(labels) == {"m0", "m2"}
+    assert not any(f.startswith("between") for f in s["members"])

@@ -29,7 +29,7 @@ MODEL_URLS = {
 }
 CLAP_DIR = MODELS_DIR / "clap_music"
 
-DEFAULT_MODEL = "UNDECIDED"
+DEFAULT_MODEL = "clap"
 
 
 class Embedder(Protocol):
@@ -267,22 +267,37 @@ def descriptor_dict(emb: Embedding, embedder: Embedder) -> dict:
     }
 
 
-def phrase_fn_for(embedder: Embedder) -> Callable[[np.ndarray], list[tuple[str, float]]] | None:
+def phrase_fn_for(embedder: Embedder, library: dict[str, np.ndarray]
+                  ) -> Callable[[np.ndarray], list[tuple[str, float]]] | None:
     """Score mc.discover.ATMOSPHERE_PHRASES against a centroid of CLAP audio
     vectors (the `mood` field of a CLAP embedding). None for a model without a
-    text tower."""
+    text tower.
+
+    `library` holds the CLAP `mood` vector of every library song. Each phrase's
+    cosine is standardised against its cosines to those songs: raw CLAP
+    text-audio cosines carry a per-phrase offset, so without this the same few
+    phrases top every group."""
     if not isinstance(embedder, ClapEmbedder):
         return None
     from mc.discover import ATMOSPHERE_PHRASES
 
+    if len(library) < 2:
+        raise ValueError(f"phrase scoring needs the library's CLAP vectors, got {len(library)}")
     phrases = list(ATMOSPHERE_PHRASES)
     text = embedder.text_vectors(phrases)
+    lib = np.stack([_unit(v) for v in library.values()])
+    if lib.shape[1] != text.shape[1]:
+        raise ValueError(f"library vectors have {lib.shape[1]} dims, CLAP text has {text.shape[1]}")
+    lib_sims = lib @ text.T
+    mean, std = lib_sims.mean(axis=0), lib_sims.std(axis=0)
+    if (std == 0).any():
+        raise ValueError("a phrase has identical cosine to every library song")
 
     def score(centroid: np.ndarray) -> list[tuple[str, float]]:
         c = np.asarray(centroid, dtype=np.float64)
         if c.shape != (text.shape[1],):
             raise ValueError(f"centroid shape {c.shape} is not a CLAP audio vector ({text.shape[1]},)")
-        sims = text @ _unit(c)
-        return [(p, float(s)) for p, s in zip(phrases, sims)]
+        z = (text @ _unit(c) - mean) / std
+        return [(p, float(v)) for p, v in zip(phrases, z)]
 
     return score

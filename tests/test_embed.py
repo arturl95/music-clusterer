@@ -36,7 +36,37 @@ def test_descriptor_dict_rejects_mismatched_tags():
 
 
 def test_phrase_fn_none_without_text_tower():
-    assert phrase_fn_for(FakeEmbedder()) is None
+    assert phrase_fn_for(FakeEmbedder(), {"a": np.ones(4), "b": np.ones(4)}) is None
+
+
+def test_phrase_fn_standardises_against_library():
+    from mc.discover import ATMOSPHERE_PHRASES
+    from mc.embed import ClapEmbedder
+
+    n = len(ATMOSPHERE_PHRASES)
+    fake = ClapEmbedder.__new__(ClapEmbedder)
+    # Phrase i points along axis i; every phrase also shares axis n, which gives
+    # all of them a large common offset against any audio vector.
+    text = np.zeros((n, n + 1))
+    text[np.arange(n), np.arange(n)] = 1.0
+    text[:, n] = 3.0
+    text /= np.linalg.norm(text, axis=1, keepdims=True)
+    fake.text_vectors = lambda phrases: text
+    rng = np.random.default_rng(0)
+    library = {f"s{i}": np.abs(rng.normal(size=n + 1)) + np.eye(n + 1)[n] * 5 for i in range(200)}
+    fn = phrase_fn_for(fake, library)
+    centroid = np.eye(n + 1)[n] * 5 + np.eye(n + 1)[7]
+    scored = dict(fn(centroid))
+    assert set(scored) == set(ATMOSPHERE_PHRASES)
+    assert max(scored, key=scored.get) == ATMOSPHERE_PHRASES[7]
+
+
+def test_phrase_fn_rejects_empty_library():
+    from mc.embed import ClapEmbedder
+
+    fake = ClapEmbedder.__new__(ClapEmbedder)
+    with pytest.raises(ValueError, match="library"):
+        phrase_fn_for(fake, {})
 
 
 def test_unknown_model():

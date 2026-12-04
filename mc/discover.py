@@ -158,10 +158,10 @@ def discover(embs: dict[str, Embedding], moods: list[Mood], out: Path, *,
             if s not in mood_vecs:
                 raise KeyError(f"seed has no embedding: {s!r}")
         seed_unit = _unit_rows([mood_vecs[s] for s in mood.seeds])
-        centroid = _centroid(seed_unit)
         others = [f for f in mood_vecs if f not in set(mood.seeds)]
         other_unit = _unit_rows([mood_vecs[f] for f in others])
-        sims = other_unit @ centroid
+        # Highest cosine to any one seed, as in mc.moods.members.
+        sims = (other_unit @ seed_unit.T).max(axis=1)
         order = sorted(range(len(others)), key=lambda k: (-float(sims[k]), others[k]))
         picked = [others[k] for k in order[:N_SEED_SUGGESTIONS]]
         candidates.append(_candidate(

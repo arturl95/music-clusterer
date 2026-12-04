@@ -75,27 +75,24 @@ def _seed_vectors(mood: Mood, embs: dict[str, np.ndarray]) -> np.ndarray:
     return np.stack([_unit(embs[s]) for s in mood.seeds])
 
 
-def _centroid(vectors: np.ndarray) -> np.ndarray:
-    return _unit(vectors.mean(axis=0))
-
-
 def threshold(mood: Mood, embs: dict[str, np.ndarray]) -> float:
-    """Lowest cosine similarity any seed has to the centroid of the other seeds."""
+    """Leave-one-out: each seed's cosine to its nearest other seed; the lowest of those."""
     vecs = _seed_vectors(mood, embs)
-    return min(
-        float(vecs[i] @ _centroid(np.delete(vecs, i, axis=0))) for i in range(len(vecs))
-    )
+    sims = vecs @ vecs.T
+    np.fill_diagonal(sims, -np.inf)
+    return float(sims.max(axis=1).min())
 
 
 def members(mood: Mood, embs: dict[str, np.ndarray], cap: int = 40) -> list[tuple[str, float]]:
-    """Seeds plus library songs at or above threshold(), by cosine to the seed centroid, best first, at most cap."""
+    """Seeds plus library songs at or above threshold(), scored by their highest
+    cosine to any one seed (not to the seed centroid, so seeds that sound unlike
+    each other each pull in their own neighbours), best first, at most cap."""
     vecs = _seed_vectors(mood, embs)
     if len(mood.seeds) > cap:
         raise ValueError(f"mood {mood.name!r} has {len(mood.seeds)} seeds, more than cap {cap}")
     limit = threshold(mood, embs)
-    centroid = _centroid(vecs)
     seeds = set(mood.seeds)
-    scored = [(name, float(_unit(v) @ centroid)) for name, v in embs.items()]
+    scored = [(name, float((vecs @ _unit(v)).max())) for name, v in embs.items()]
     chosen = [(n, s) for n, s in scored if n in seeds or s >= limit]
     chosen.sort(key=lambda t: (-t[1], t[0]))
     kept_seeds = [t for t in chosen if t[0] in seeds]

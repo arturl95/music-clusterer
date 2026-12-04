@@ -88,15 +88,30 @@ def test_members_excludes_below_threshold_but_keeps_seeds():
 def test_threshold_three_seeds():
     embs = {"a": _angle(0), "b": _angle(10), "c": _angle(20)}
     mood = Mood("m", ["a", "b", "c"], None)
-    # leave-one-out: a vs centroid(b,c)=15deg -> cos15; c vs centroid(a,b)=5deg -> cos15; b vs 10deg -> 1
-    assert threshold(mood, embs) == pytest.approx(np.cos(np.radians(15)))
+    # leave-one-out nearest other seed: a->b 10deg, b->a or c 10deg, c->b 10deg
+    assert threshold(mood, embs) == pytest.approx(np.cos(np.radians(10)))
 
 
 def test_threshold_five_seeds():
     embs = {f"s{i}": _angle(i * 10) for i in range(5)}
     mood = Mood("m", list(embs), None)
-    # worst is an end seed: s0 (0deg) vs centroid of 10,20,30,40 = 25deg
-    assert threshold(mood, embs) == pytest.approx(np.cos(np.radians(25)))
+    # every seed's nearest other seed is 10deg away
+    assert threshold(mood, embs) == pytest.approx(np.cos(np.radians(10)))
+
+
+def test_threshold_uses_least_connected_seed():
+    embs = {"a": _angle(0), "b": _angle(5), "c": _angle(40)}
+    assert threshold(Mood("m", ["a", "b", "c"], None), embs) == pytest.approx(np.cos(np.radians(35)))
+
+
+def test_dissimilar_seeds_each_pull_in_own_neighbours():
+    # Seeds in two places (0deg, and 88/90deg). A centroid would sit near 59deg and
+    # prefer the in-between song; max-to-any-seed keeps each seed's neighbours.
+    embs = {"a": _angle(0), "b": _angle(88), "c": _angle(90),
+            "near_a": _angle(2), "near_bc": _angle(89), "between": _angle(45)}
+    out = members(Mood("m", ["a", "b", "c"], None), embs, cap=5)
+    assert {n for n, _ in out} == {"a", "b", "c", "near_a", "near_bc"}
+    assert dict(out)["near_a"] == pytest.approx(np.cos(np.radians(2)))
 
 
 def _pl(prefix_scores):
