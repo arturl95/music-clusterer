@@ -2,23 +2,36 @@
 # requires-python = ">=3.11,<3.12"
 # dependencies = [
 #     "torch==2.2.2",
+#     "torchvision==0.17.2",
+#     "laion-clap==1.1.7",
 #     "transformers==4.46.3",
+#     "numba==0.60.0",
+#     "llvmlite==0.43.0",
 #     "numpy<2",
 #     "onnx==1.23.2",
-#     "mutagen",
 #     "onnxruntime==1.23.2",
+#     "tokenizers==0.20.3",
+#     "mutagen",
 # ]
 # ///
-"""Export the LAION CLAP music checkpoint to ONNX for mc.embed.ClapEmbedder.
+"""Export the original LAION CLAP music checkpoint to ONNX for mc.embed.ClapEmbedder.
 
-torch wheels for Intel macOS stop at 2.2.2, which needs numpy<2, so the export
-runs in its own environment:  uv run --script scripts/export_clap_onnx.py
+    uv run --script scripts/export_clap_onnx.py --checkpoint PATH/music_audioset_epoch_15_esc_90.14.pt
 
-Writes data/models/larger_clap_music/{audio.onnx, text.onnx, tokenizer.json,
-export.json} and fails unless the ONNX outputs and mc.embed.clap_features match
-the PyTorch model and transformers' ClapFeatureExtractor.
+The checkpoint comes from CHECKPOINT_URL and is verified against CHECKPOINT_SHA256.
+torch wheels for Intel macOS stop at 2.2.2 (numpy<2), so the export runs in its
+own environment; the project only needs onnxruntime and tokenizers.
+
+The Hugging Face conversion laion/larger_clap_music is not used: its text tower
+maps unrelated phrases to the same vector and its audio vectors do not match
+this checkpoint.
+
+Writes data/models/clap_music/{audio.onnx, text.onnx, tokenizer.json, export.json}.
+Fails unless the ONNX graphs reproduce laion_clap's own get_audio_embedding_from_data
+and get_text_embedding, and unless unrelated phrases get distinct text vectors.
 """
 
+import argparse
 import hashlib
 import json
 import sys
@@ -27,39 +40,27 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 import torch
-from transformers import ClapFeatureExtractor, ClapModel, ClapProcessor
+from tokenizers import Tokenizer
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-from mc.embed import CLAP_DIR, clap_features  # noqa: E402
+from mc.embed import CLAP_CHUNK, CLAP_DIR, clap_input, clap_tokens  # noqa: E402
 
-CHECKPOINT = "laion/larger_clap_music"
-REVISION = "a0b4534a14f58e20944452dff00a22a06ce629d1"
-FEATURE_TOL = 1e-3   # dB
-EMBED_TOL = 1e-4     # cosine distance
-MAX_PHRASE_COS = 0.9
-
-
-class AudioTower(torch.nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
-
-    def forward(self, input_features):
-        return self.model.get_audio_features(input_features=input_features)
-
-
-class TextTower(torch.nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
-
-    def forward(self, input_ids, attention_mask):
-        return self.model.get_text_features(input_ids=input_ids, attention_mask=attention_mask)
+CHECKPOINT_URL = ("https://huggingface.co/lukewys/laion_clap/resolve/"
+                  "b3708341862f581175dba5c356a4ebf74a9b6651/music_audioset_epoch_15_esc_90.14.pt")
+CHECKPOINT_SHA256 = "fae3e9c087f2909c28a09dc31c8dfcdacbc42ba44c70e972b58c1bd1caf6dedd"
+EMBED_TOL = 1e-4      # cosine distance
+MAX_PHRASE_COS = 0.9  # unrelated phrases must be further apart than this
+PHRASES = ["rain on a tin roof", "an empty highway after midnight",
+           "calm ambient piano music", "aggressive heavy metal with distorted guitars"]
 
 
 def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 def _cos_dist(a: np.ndarray, b: np.ndarray) -> float:
@@ -68,75 +69,117 @@ def _cos_dist(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.max(1.0 - np.sum(a * b, axis=-1)))
 
 
+def _load(checkpoint: Path):
+    import laion_clap
+    import laion_clap.clap_module.model as clap_model
+    from transformers import RobertaModel
+
+    class EagerRoberta(RobertaModel):
+        """RoBERTa with eager attention: the SDPA path does not export to a matching graph."""
+
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            return RobertaModel.from_pretrained(*args, attn_implementation="eager", **kwargs)
+
+    clap_model.RobertaModel = EagerRoberta
+    module = laion_clap.CLAP_Module(enable_fusion=False, amodel="HTSAT-base")
+    module.load_ckpt(str(checkpoint), verbose=False)
+    module.model.eval()
+    return module
+
+
+class AudioTower(torch.nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, waveform):
+        out = self.model.encode_audio({"waveform": waveform}, device=waveform.device)["embedding"]
+        return torch.nn.functional.normalize(self.model.audio_projection(out), dim=-1)
+
+
+class TextTower(torch.nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, input_ids, attention_mask):
+        return self.model.get_text_embedding({"input_ids": input_ids, "attention_mask": attention_mask})
+
+
 def main() -> None:
+    from transformers import RobertaTokenizerFast
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--checkpoint", type=Path, required=True, help=f"downloaded from {CHECKPOINT_URL}")
+    args = ap.parse_args()
+    digest = _sha256(args.checkpoint)
+    if digest != CHECKPOINT_SHA256:
+        raise SystemExit(f"{args.checkpoint}: sha256 {digest}, expected {CHECKPOINT_SHA256}")
+
+    module = _load(args.checkpoint)
+    model = module.model
     CLAP_DIR.mkdir(parents=True, exist_ok=True)
-    # Eager attention: the SDPA text path does not export to a matching ONNX graph.
-    model = ClapModel.from_pretrained(CHECKPOINT, revision=REVISION, attn_implementation="eager").eval()
-    processor = ClapProcessor.from_pretrained(CHECKPOINT, revision=REVISION)
-    fe: ClapFeatureExtractor = processor.feature_extractor
-    if fe.truncation != "rand_trunc" or fe.padding != "repeatpad":
-        raise SystemExit(f"unexpected feature extractor settings: {fe.truncation}, {fe.padding}")
+    tok_path = CLAP_DIR / "tokenizer.json"
+    RobertaTokenizerFast.from_pretrained("roberta-base").backend_tokenizer.save(str(tok_path))
+    tokenizer = Tokenizer.from_file(str(tok_path))
 
+    # Reference outputs from laion_clap's own API, computed before any export.
     rng = np.random.default_rng(0)
-    full = rng.normal(scale=0.1, size=480000).astype(np.float32)
+    full = rng.normal(scale=0.1, size=CLAP_CHUNK).astype(np.float32)
     short = rng.normal(scale=0.1, size=123457).astype(np.float32)
-    ref = fe([full, short], sampling_rate=48000, return_tensors="np")["input_features"]
-    mine = np.stack([clap_features(full), clap_features(short)])
-    feat_err = float(np.max(np.abs(ref - mine)))
-    if feat_err > FEATURE_TOL:
-        raise SystemExit(f"mc.embed.clap_features differs from ClapFeatureExtractor by {feat_err} dB")
+    with torch.no_grad():
+        ref_audio = np.stack([module.get_audio_embedding_from_data(x=[a])[0] for a in (full, short)])
+        ref_text = module.get_text_embedding(PHRASES)
+        hf_tok = module.tokenizer(PHRASES)
+    ids, mask = clap_tokens(tokenizer, PHRASES)
+    if not (np.array_equal(ids, hf_tok["input_ids"].numpy())
+            and np.array_equal(mask, hf_tok["attention_mask"].numpy())):
+        raise SystemExit("mc.embed.clap_tokens differs from laion_clap's RoBERTa tokenisation")
 
+    sims = ref_text @ ref_text.T
+    off_diag = sims[~np.eye(len(PHRASES), dtype=bool)]
+    if off_diag.max() > MAX_PHRASE_COS:
+        raise SystemExit(f"text tower is collapsed: unrelated phrases reach cosine {off_diag.max():.3f}")
+
+    inputs = np.stack([clap_input(full), clap_input(short)])
     audio_path = CLAP_DIR / "audio.onnx"
     text_path = CLAP_DIR / "text.onnx"
-    tok = processor.tokenizer(["rain on a tin roof", "an empty highway after midnight"],
-                              padding=True, return_tensors="pt")
-    # References are computed before export; tracing must not be able to touch them.
     with torch.no_grad():
-        torch_audio = AudioTower(model)(torch.from_numpy(ref)).numpy()
-        torch_text = TextTower(model)(tok["input_ids"], tok["attention_mask"]).numpy()
-    # Two unrelated phrases must not map to the same text vector.
-    phrase_cos = 1.0 - _cos_dist(torch_text[:1], torch_text[1:2])
-    if phrase_cos > MAX_PHRASE_COS:
-        raise SystemExit(f"{CHECKPOINT} text tower is collapsed: unrelated phrases have cosine {phrase_cos:.3f}")
-    with torch.no_grad():
+        # Batch size is fixed at 1: HTSAT's window_reverse casts the batch size to a
+        # Python int, so a traced graph only reproduces the batch it was traced with.
         torch.onnx.export(
-            AudioTower(model), (torch.from_numpy(ref),), str(audio_path),
-            input_names=["input_features"], output_names=["audio_embeds"],
-            dynamic_axes={"input_features": {0: "batch"}, "audio_embeds": {0: "batch"}},
+            AudioTower(model), (torch.from_numpy(inputs[:1]),), str(audio_path),
+            input_names=["waveform"], output_names=["audio_embeds"],
             opset_version=17,
         )
         torch.onnx.export(
-            TextTower(model), (tok["input_ids"], tok["attention_mask"]), str(text_path),
+            TextTower(model), (torch.from_numpy(ids), torch.from_numpy(mask)), str(text_path),
             input_names=["input_ids", "attention_mask"], output_names=["text_embeds"],
-            dynamic_axes={"input_ids": {0: "batch", 1: "tokens"},
-                          "attention_mask": {0: "batch", 1: "tokens"},
+            dynamic_axes={"input_ids": {0: "batch"}, "attention_mask": {0: "batch"},
                           "text_embeds": {0: "batch"}},
             opset_version=17,
         )
 
     audio_sess = ort.InferenceSession(str(audio_path), providers=["CPUExecutionProvider"])
     text_sess = ort.InferenceSession(str(text_path), providers=["CPUExecutionProvider"])
-    (onnx_audio,) = audio_sess.run(None, {"input_features": mine})
-    (onnx_text,) = text_sess.run(None, {"input_ids": tok["input_ids"].numpy(),
-                                        "attention_mask": tok["attention_mask"].numpy()})
-    # The runtime batch differs from the traced batch of 2; check 1 and 3 as well.
-    (onnx_one,) = audio_sess.run(None, {"input_features": mine[:1]})
-    (onnx_three,) = audio_sess.run(None, {"input_features": np.concatenate([mine, mine[:1]])})
-    audio_err = max(_cos_dist(torch_audio, onnx_audio), _cos_dist(torch_audio[:1], onnx_one),
-                    _cos_dist(np.concatenate([torch_audio, torch_audio[:1]]), onnx_three))
-    text_err = _cos_dist(torch_text, onnx_text)
+    onnx_audio = np.concatenate([audio_sess.run(None, {"waveform": inputs[i:i + 1]})[0]
+                                 for i in range(len(inputs))])
+    (t,) = text_sess.run(None, {"input_ids": ids, "attention_mask": mask})
+    (t1,) = text_sess.run(None, {"input_ids": ids[:1], "attention_mask": mask[:1]})
+    audio_err = _cos_dist(ref_audio, onnx_audio)
+    text_err = max(_cos_dist(ref_text, t), _cos_dist(ref_text[:1], t1))
     if audio_err > EMBED_TOL or text_err > EMBED_TOL:
-        raise SystemExit(f"ONNX output differs from PyTorch: audio {audio_err}, text {text_err}")
+        raise SystemExit(f"ONNX output differs from laion_clap: audio {audio_err}, text {text_err}")
 
-    processor.tokenizer.backend_tokenizer.save(str(CLAP_DIR / "tokenizer.json"))
     report = {
-        "checkpoint": CHECKPOINT,
-        "revision": REVISION,
+        "checkpoint": CHECKPOINT_URL,
+        "checkpoint_sha256": CHECKPOINT_SHA256,
         "torch": torch.__version__,
-        "max_feature_error_db": feat_err,
         "max_audio_cosine_distance": audio_err,
         "max_text_cosine_distance": text_err,
-        "sha256": {p.name: _sha256(p) for p in (audio_path, text_path, CLAP_DIR / "tokenizer.json")},
+        "phrase_cosines": np.round(sims, 3).tolist(),
+        "sha256": {p.name: _sha256(p) for p in (audio_path, text_path, tok_path)},
     }
     (CLAP_DIR / "export.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))

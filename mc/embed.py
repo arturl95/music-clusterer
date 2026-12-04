@@ -4,7 +4,8 @@ Embedding (see docs/model-choice.md for which field lives in which space).
 Model files live in data/models (git-ignored):
 - effnet: Essentia Discogs-EffNet + MTG-Jamendo mood/theme head, downloaded
   from essentia.upf.edu (see MODEL_URLS).
-- clap: LAION larger_clap_music, exported to ONNX by scripts/export_clap_onnx.py.
+- clap: LAION CLAP music checkpoint (music_audioset_epoch_15_esc_90.14.pt),
+  exported to ONNX by scripts/export_clap_onnx.py.
 """
 
 import json
@@ -26,7 +27,7 @@ MODEL_URLS = {
     MOODTHEME_GRAPH: "https://essentia.upf.edu/models/classification-heads/mtg_jamendo_moodtheme/mtg_jamendo_moodtheme-discogs-effnet-1.pb",
     MOODTHEME_META: "https://essentia.upf.edu/models/classification-heads/mtg_jamendo_moodtheme/mtg_jamendo_moodtheme-discogs-effnet-1.json",
 }
-CLAP_DIR = MODELS_DIR / "larger_clap_music"
+CLAP_DIR = MODELS_DIR / "clap_music"
 
 DEFAULT_MODEL = "UNDECIDED"
 
@@ -146,75 +147,43 @@ class EffnetEmbedder:
         )
 
 
-# --- CLAP log-mel front end (same as transformers' ClapFeatureExtractor with
-# truncation="rand_trunc", padding="repeatpad" on inputs of at most 10 s) ---
+# --- CLAP input: 10 s mono chunks at 48 kHz, prepared as laion_clap's
+# get_audio_embedding_from_data does (int16 quantisation, "repeatpad" filling).
+# The log-mel front end is inside the exported ONNX graph. ---
 CLAP_SR = 48000
 CLAP_CHUNK = 10 * CLAP_SR
-CLAP_N_FFT = 1024
-CLAP_HOP = 480
-CLAP_MELS = 64
-CLAP_FMIN = 50.0
-CLAP_FMAX = 14000.0
+CLAP_TEXT_LEN = 77
 
 
-def _hz_to_mel_slaney(f: np.ndarray) -> np.ndarray:
-    f = np.asarray(f, dtype=np.float64)
-    mel = 3.0 * f / 200.0
-    logstep = 27.0 / np.log(6.4)
-    high = f >= 1000.0
-    mel[high] = 15.0 + np.log(f[high] / 1000.0) * logstep
-    return mel
-
-
-def _mel_to_hz_slaney(m: np.ndarray) -> np.ndarray:
-    m = np.asarray(m, dtype=np.float64)
-    f = 200.0 * m / 3.0
-    logstep = np.log(6.4) / 27.0
-    high = m >= 15.0
-    f[high] = 1000.0 * np.exp(logstep * (m[high] - 15.0))
-    return f
-
-
-def clap_mel_filters() -> np.ndarray:
-    """(n_fft//2+1, n_mels) slaney-normalised triangular mel filters."""
-    n_bins = CLAP_N_FFT // 2 + 1
-    mel_pts = np.linspace(_hz_to_mel_slaney(np.array([CLAP_FMIN]))[0],
-                          _hz_to_mel_slaney(np.array([CLAP_FMAX]))[0], CLAP_MELS + 2)
-    filter_freqs = _mel_to_hz_slaney(mel_pts)
-    fft_freqs = np.linspace(0, CLAP_SR // 2, n_bins)
-    diff = np.diff(filter_freqs)
-    slopes = filter_freqs[None, :] - fft_freqs[:, None]
-    down = -slopes[:, :-2] / diff[:-1]
-    up = slopes[:, 2:] / diff[1:]
-    filters = np.maximum(0.0, np.minimum(down, up))
-    enorm = 2.0 / (filter_freqs[2:CLAP_MELS + 2] - filter_freqs[:CLAP_MELS])
-    return filters * enorm[None, :]
-
-
-_MEL_FILTERS = None
-
-
-def clap_features(chunk: np.ndarray) -> np.ndarray:
-    """Log-mel input (1, 1001, 64) for one chunk of at most 10 s at 48 kHz."""
-    global _MEL_FILTERS
-    x = np.asarray(chunk, dtype=np.float64)
+def clap_input(chunk: np.ndarray) -> np.ndarray:
+    """(480000,) float32 model input for one chunk of at most 10 s at 48 kHz."""
+    x = np.asarray(chunk, dtype=np.float32)
     if x.ndim != 1 or x.size == 0:
         raise ValueError(f"expected a non-empty mono chunk, got shape {x.shape}")
     if x.size > CLAP_CHUNK:
         raise ValueError(f"chunk longer than 10 s: {x.size} samples")
+    x = (np.clip(x, -1.0, 1.0) * 32767.0).astype(np.int16)
+    x = (x / 32767.0).astype(np.float32)
     if x.size < CLAP_CHUNK:
         x = np.tile(x, CLAP_CHUNK // x.size)
         x = np.pad(x, (0, CLAP_CHUNK - x.size))
-    if _MEL_FILTERS is None:
-        _MEL_FILTERS = clap_mel_filters()
-    half = CLAP_N_FFT // 2
-    x = np.pad(x, (half, half), mode="reflect")
-    n_frames = 1 + (x.size - CLAP_N_FFT) // CLAP_HOP
-    window = np.hanning(CLAP_N_FFT + 1)[:-1]
-    idx = np.arange(CLAP_N_FFT)[None, :] + CLAP_HOP * np.arange(n_frames)[:, None]
-    power = np.abs(np.fft.rfft(x[idx] * window, n=CLAP_N_FFT)) ** 2
-    mel = np.maximum(1e-10, power @ _MEL_FILTERS)
-    return (10.0 * np.log10(mel)).astype(np.float32)[None, :, :]
+    return x
+
+
+def clap_tokens(tokenizer, texts: list[str]) -> tuple[np.ndarray, np.ndarray]:
+    """RoBERTa ids and attention mask, padded/truncated to 77 tokens like laion_clap."""
+    pad = tokenizer.token_to_id("<pad>")
+    if pad is None:
+        raise ValueError("tokenizer has no <pad> token")
+    ids = np.full((len(texts), CLAP_TEXT_LEN), pad, dtype=np.int64)
+    mask = np.zeros((len(texts), CLAP_TEXT_LEN), dtype=np.int64)
+    for i, enc in enumerate(tokenizer.encode_batch(texts)):
+        toks = enc.ids
+        if len(toks) > CLAP_TEXT_LEN:
+            raise ValueError(f"text longer than {CLAP_TEXT_LEN} tokens: {texts[i]!r}")
+        ids[i, :len(toks)] = toks
+        mask[i, :len(toks)] = 1
+    return ids, mask
 
 
 def _chunks(window: np.ndarray) -> list[np.ndarray]:
@@ -243,22 +212,13 @@ class ClapEmbedder:
 
     def audio_vectors(self, chunks: list[np.ndarray]) -> np.ndarray:
         """Unit CLAP audio embedding per chunk, shape (n, 512)."""
-        feats = np.stack([clap_features(c) for c in chunks])
-        (out,) = self._audio.run(None, {"input_features": feats})
-        return np.stack([_unit(v) for v in out])
+        # The exported audio graph has a fixed batch size of 1.
+        return np.stack([_unit(self._audio.run(None, {"waveform": clap_input(c)[None, :]})[0][0])
+                         for c in chunks])
 
     def text_vectors(self, texts: list[str]) -> np.ndarray:
         """Unit CLAP text embedding per text, shape (n, 512)."""
-        enc = self._tokenizer.encode_batch(texts)
-        width = max(len(e.ids) for e in enc)
-        pad = self._tokenizer.token_to_id("<pad>")
-        if pad is None:
-            raise ValueError("tokenizer has no <pad> token")
-        ids = np.full((len(enc), width), pad, dtype=np.int64)
-        mask = np.zeros((len(enc), width), dtype=np.int64)
-        for i, e in enumerate(enc):
-            ids[i, :len(e.ids)] = e.ids
-            mask[i, :len(e.ids)] = 1
+        ids, mask = clap_tokens(self._tokenizer, texts)
         (out,) = self._text.run(None, {"input_ids": ids, "attention_mask": mask})
         return np.stack([_unit(v) for v in out])
 

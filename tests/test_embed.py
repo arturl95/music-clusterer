@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from mc.embed import (CLAP_CHUNK, clap_features, clap_mel_filters, descriptor_dict,
+from mc.embed import (CLAP_CHUNK, CLAP_TEXT_LEN, clap_input, clap_tokens, descriptor_dict,
                       get_embedder, phrase_fn_for)
 from mc.store import Embedding
 
@@ -44,21 +44,34 @@ def test_unknown_model():
         get_embedder("nope")
 
 
-def test_clap_features_shape_and_repeat_padding():
-    rng = np.random.default_rng(0)
-    full = rng.normal(size=CLAP_CHUNK).astype(np.float32)
-    assert clap_features(full).shape == (1, 1001, 64)
-    half = full[: CLAP_CHUNK // 2]
-    # A 5 s chunk is repeated to 10 s, so it equals the features of the tiled signal.
-    assert np.allclose(clap_features(half), clap_features(np.tile(half, 2)))
+def test_clap_input_quantises_and_repeat_pads():
+    x = np.array([0.5, -2.0, 0.25], dtype=np.float32)
+    out = clap_input(x)
+    assert out.shape == (CLAP_CHUNK,) and out.dtype == np.float32
+    q = (np.array([16383, -32767, 8191]) / 32767.0).astype(np.float32)
+    n = CLAP_CHUNK // 3
+    assert np.array_equal(out[:3 * n], np.tile(q, n))
+    assert not out[3 * n:].any()
 
 
-def test_clap_features_rejects_long_chunk():
+def test_clap_input_rejects_long_chunk():
     with pytest.raises(ValueError, match="longer than 10 s"):
-        clap_features(np.zeros(CLAP_CHUNK + 1))
+        clap_input(np.zeros(CLAP_CHUNK + 1))
 
 
-def test_clap_mel_filters_shape():
-    f = clap_mel_filters()
-    assert f.shape == (513, 64)
-    assert (f >= 0).all() and (f.sum(axis=0) > 0).all()
+class FakeTokenizer:
+    def token_to_id(self, tok):
+        return 1 if tok == "<pad>" else None
+
+    def encode_batch(self, texts):
+        class E:
+            def __init__(self, ids):
+                self.ids = ids
+        return [E([0] + [5] * len(t.split()) + [2]) for t in texts]
+
+
+def test_clap_tokens_pad_to_77():
+    ids, mask = clap_tokens(FakeTokenizer(), ["a b", "c"])
+    assert ids.shape == mask.shape == (2, CLAP_TEXT_LEN)
+    assert ids[0, :4].tolist() == [0, 5, 5, 2] and (ids[0, 4:] == 1).all()
+    assert mask[1].sum() == 3
