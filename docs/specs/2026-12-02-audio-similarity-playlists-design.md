@@ -2,10 +2,10 @@
 
 ## Deferred — must be done before this is usable
 
-- **Library restore must finish first.** The MP3 library is being restored from a phone copy. Analysis runs only after the restore is verified (≈1,363 real audio files; 25 songs are lost and stay as dataless OneDrive placeholders).
-- **Last.fm API key** (free, `LASTFM_API_KEY`). Without it, there are no recommendations. It has to be created on a Last.fm account.
-- **Phone playback check.** Confirm the phone's music player opens the generated playlists (format, relative paths, Unicode filenames) before calling the phone output done.
-- **Old project leftovers.** `MP3/Playlists/music-clusterer` (v1) is now only dead OneDrive placeholders. Remove it once v2 lives in its new location.
+- **Real build.** `mc build` has not yet written the playlists into `~/Music/MP3/Playlists`. Until it runs, no playlist files exist.
+- **Phone push.** `mc build` pushes through adb, so the phone must be connected. Confirm the phone's music player opens a pushed `.m3u8` (format, absolute phone paths, Unicode filenames).
+- **Mood suggestions to adopt.** `mc discover` and `mc review` produce mood candidates. Which ones go into `moods.yaml` as seeded moods is still undecided. Only moods in `moods.yaml` become playlists.
+- **v1 placeholders.** `MP3/Playlists/music-clusterer` in the old OneDrive folder holds only dead v1 placeholders. Remove them once v2 lives in its new location; this needs the owner's OK.
 
 ## Intent
 
@@ -22,7 +22,7 @@ Version 2 groups songs by **what they sound like**, based on the audio itself. I
 
    Labels like "Gym", "Happy", "Sad" or "Workout" are **not** wanted.
 
-For every playlist, the tool also suggests **new songs not in the library** that fit it.
+Scope decision: recommending new songs that are not in the library is out of scope for this version. The tool works only on the songs in the library.
 
 ## Goals
 
@@ -30,14 +30,13 @@ For every playlist, the tool also suggests **new songs not in the library** that
 - Few playlists, each clearly distinct. Small playlists (around 5 songs) are fine.
 - The tool proposes new mood candidates by itself. They are named like scenes ("4 a.m., city still awake"), shown with example songs, and become playlists only once approved.
 - Moods are defined by seed songs, so adding a mood later means a name plus 2–5 seed songs.
-- Recommendations are checked against the audio of the playlist, not just "fans also play".
 - Re-runs are incremental: only new or changed audio files get analysed.
 
 ## Non-goals
 
 - No genre, era, language or decade playlists.
 - No streaming-service integration (Spotify or similar).
-- No automatic downloading of recommended songs. Downloading is a separate, manual request.
+- No recommendations of songs outside the library (technical scope decision: it needs an external similarity source and downloaded previews, which this version leaves out).
 - No GUI app. A CLI plus a generated local HTML review page is enough.
 
 ## Anti-goals (a failure even if it runs)
@@ -45,9 +44,8 @@ For every playlist, the tool also suggests **new songs not in the library** that
 - Two mood playlists with more than 50% overlap (Jaccard on track sets). Sound-alike playlists overlap 0% with each other.
 - Mood names at the activity or basic-emotion level.
 - Any playlist membership decided from filename or LLM knowledge instead of audio.
-- Recommendations that don't pass the audio-fit check.
 - Silent skipping. Every file the tool cannot analyse (dataless placeholder, decode error, missing tags) appears in a printed report and makes the run exit non-zero unless it is on an explicit ignore list.
-- Sending library audio to any cloud service. Audio analysis runs locally. Only song names plus computed descriptors go into the naming step, and only 30-second public previews of *candidate recommendations* are downloaded.
+- Sending library audio to any cloud service. Audio analysis runs locally. Only song names plus computed descriptors go into the naming step.
 
 ## Constraints
 
@@ -64,11 +62,11 @@ For every playlist, the tool also suggests **new songs not in the library** that
 
 | | Approach | Trade-off |
 |---|---|---|
-| **A (chosen)** | Local audio embeddings for every song. Sound-alike playlists come from clustering the embeddings. Mood playlists come from seed songs (nearest neighbours) plus auto-discovered candidates that a person approves. Recommendations come from Last.fm similar tracks, filtered by embedding the Deezer 30 s preview. | It only works from what can be heard, and it can't name a mood by itself, so naming needs a language model plus human approval. |
-| B | Collaborative data (Last.fm / ListenBrainz co-listening) instead of audio | Thin or empty for obscure tracks, cumbia and YouTube rips. It groups by audience, not by sound, so "intimate" doesn't work. |
+| **A (chosen)** | Local audio embeddings for every song. Sound-alike playlists come from clustering the embeddings. Mood playlists come from seed songs (nearest neighbours) plus auto-discovered candidates that a person approves. | It only works from what can be heard, and it can't name a mood by itself, so naming needs a language model plus human approval. |
+| B | Collaborative co-listening data instead of audio | Thin or empty for obscure tracks, cumbia and YouTube rips. It groups by audience, not by sound, so "intimate" doesn't work. |
 | C | An audio-capable LLM (Gemini) listens to each song and writes descriptors, which are then grouped | This is back to grouping by words: inconsistent labels bring the duplicates back. It also has a cost per run. |
 
-A was chosen because it is the only approach that groups by actual sound. B is used only as a candidate source for recommendations, and those candidates are audio-checked.
+A was chosen because it is the only approach that groups by actual sound. B is not used.
 
 ## Design
 
@@ -76,7 +74,7 @@ A was chosen because it is the only approach that groups by actual sound. B is u
 - Scan the library folder.
   - Skip and **report** dataless placeholders (`stat` flags; never read their content).
   - Decode everything else with ffmpeg.
-- Read artist and title from the tags with mutagen. Files whose tags lack artist or title are listed in the report. They are still analysed for sound, but excluded from Last.fm lookups until fixed.
+- Read artist and title from the tags with mutagen. Files whose tags lack artist or title are listed in the report. They are still analysed for sound.
 - Take several windows per song (for example 3 × 30 s around 25%, 50% and 75% of the duration) so intros and outros don't dominate.
 - Compute per song:
   - a **style/sound embedding**,
@@ -99,31 +97,21 @@ A was chosen because it is the only approach that groups by actual sound. B is u
 - **Review.** A generated local HTML page shows each candidate with 5 example songs and its descriptors. Approved ones go into `moods.yaml` as seeded moods, with their seeds. Nothing becomes a playlist without being in `moods.yaml`.
 - Overlap between mood playlists and sound-alike playlists is allowed.
 
-### 4. Recommendations (per playlist)
-1. Ask Last.fm `track.getSimilar` for each member song and aggregate the candidates by how many members point to them.
-2. Drop candidates already in the library (normalised artist + title).
-3. For the top candidates, fetch the Deezer 30 s preview (public search API) and embed it the same way.
-4. Keep a candidate only if its fit to the playlist passes the same threshold the playlist's own members pass.
-5. Output 10–15 per playlist in the review page and in `recommendations.md`, with artist, title, fit score and preview link.
-6. Report candidates that have no preview as "unchecked" in a separate list. They are never mixed into the checked list.
-
-### 5. Output
+### 4. Output
 - Write `.m3u8` (UTF-8) into `MP3/Playlists/`, with paths relative to that folder (`../Artist - Title.mp3`).
 - Write phone copies with paths that are valid on the phone, using the exact phone path per file from the restore's matches list, and push them with adb.
 - Every run fully regenerates the playlists the tool owns, and never touches other files in `Playlists/`.
 
-### 6. Commands
+### 5. Commands
 - `analyze`: incremental embedding.
 - `discover`: candidate moods → `candidates.json` (names are then written into `names.json`, see the naming step).
 - `review`: renders the HTML review page from `candidates.json` + `names.json`.
 - `build`: sound-alike and mood playlists, written locally and to the phone.
-- `recommend`: recommendations and the review page.
 
 ## Validation (how we know it works)
 
 - **Seed leave-one-out.** For each seeded mood, hide one seed and check that it ranks in the top 20 of the library by similarity to the remaining seeds. This is run on the three starting moods and is used to choose between candidate embedding models.
 - **Overlap.** Sound-alike playlists overlap 0%. Mood playlists overlap ≤50% pairwise. This is checked on every build.
-- **Recommendation fit.** Every recommendation listed as checked has a preview embedding and a fit score at or above the threshold.
 - **Human listening.** The final word on whether the playlists sound right belongs to the person who listens to them.
 
 ## Resolved details
@@ -149,7 +137,6 @@ A was chosen because it is the only approach that groups by actual sound. B is u
   - Each contested song goes to the mood it is closer to, so overlap only falls.
   - If the moods' own seeds are so close that the result still exceeds 50%, `build` fails and names the pair, which is a signal to merge or re-seed.
   - Every reassignment is printed.
-- **Recommendation fit vs. preview clips.** Library songs and previews are compared using the same representation: one 30 s window embedded identically. For library songs this is the middle window. The builder measures the shift between the middle window and the full 3-window embedding on library songs, and documents the preview threshold derived from it. Fewer than 10 checked recommendations for a playlist is acceptable and is shown as the real count.
 - **Embedding-model acceptance.**
   - A model passes when at least 75% of the held-out seeds rank in the top 20.
   - This is evaluated on the three seeded moods. Intimate counts once its third seed is approved; until then it is evaluated with 2 seeds and reported separately.
@@ -159,10 +146,6 @@ A was chosen because it is the only approach that groups by actual sound. B is u
   - Files with no phone path, such as songs added after the restore, are listed in the report and left out of the phone copy of that playlist only.
   - The 25 lost songs are never in any playlist.
 - **Ignore list.** `ignore.txt` in the repo holds one library filename per line. It starts with the 25 lost songs from `/Users/artur/Desktop/MP3-recovery/missing.tsv`. A file listed there is reported as ignored and does not fail the run; anything else that can't be analysed does.
-- **Last.fm lookups.**
-  - A member song whose artist and title Last.fm doesn't know is reported per song. It is not a failure.
-  - If fewer than 3 members of a playlist resolve, that playlist's recommendations read "not enough data" rather than a thin list.
-- **Deezer.** The public search and preview endpoints are used without a key. If they are unreachable or rate-limited past retry, the run fails loudly.
 - **Runtime.** Python via `uv`. ONNX or any other runtime is fine for the models, as long as it runs on this Mac.
 
 ## Left to the builder

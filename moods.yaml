@@ -1,6 +1,6 @@
 # Seeded moods. Each seed is an exact library filename (some contain double spaces).
-# A mood needs at least 3 seeds before it becomes a playlist; discovery proposes
-# extra seeds for the ones that have fewer.
+# A mood needs at least 1 seed. With 2 or more seeds, members are the songs at or
+# above the nearest-seed threshold; a 1-seed mood takes the 15 songs nearest its seed.
 - name: Intimate
   seeds:
     - "Kid Cudi - Balmain Jeans (feat. Raphael Saadiq) (Satellite Flight).mp3"

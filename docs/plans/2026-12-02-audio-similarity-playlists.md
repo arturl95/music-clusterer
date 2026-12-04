@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace the filename-guessing v1 with a CLI that groups the MP3 library into sound-alike and mood playlists from local audio embeddings, and recommends audio-checked new songs.
+**Goal:** Replace the filename-guessing v1 with a CLI that groups the MP3 library into sound-alike and mood playlists from local audio embeddings.
 
 **Architecture:**
 - A `uv` Python package `mc` with one CLI.
@@ -11,35 +11,35 @@
   - sound-alike playlists by density clustering, disjoint;
   - mood playlists from the seeds in `moods.yaml`.
 - `discover` → `candidates.json`. Claude Code writes `names.json`, then `review` renders an HTML page.
-- `recommend` uses Last.fm `track.getSimilar` and keeps only candidates whose Deezer 30 s preview passes the playlist's fit threshold.
 
 **Tech Stack:**
 - Python 3.11 via `uv`
-- ffmpeg, mutagen, numpy, scikit-learn (HDBSCAN), PyYAML, requests, pytest
+- ffmpeg, mutagen, numpy, scikit-learn (HDBSCAN), PyYAML, pytest
 - Embedding runtime chosen in Task 3: Essentia/ONNX models and/or CLAP via torch CPU
 
 **Spec:** `docs/specs/2026-12-02-audio-similarity-playlists-design.md`
 
 ## Deferred — must be done before this is usable
 
-- **Library restore verified.** Expect ≈1,363 real files and 25 placeholders. Tasks 3, 4 and 10 need the real audio.
-- **`LASTFM_API_KEY` in `.env`.** Task 9 needs it.
-- **Phone player check.** The phone's music app must open a pushed `.m3u8`. This is checked in Task 10.
-- **Old v1 placeholders.** Remove the `MP3/Playlists/music-clusterer` dead placeholders in Task 10.
+- **Real build.** `mc build` has not yet written the playlists into `~/Music/MP3/Playlists`.
+- **Phone push.** `mc build` pushes through adb, so the phone must be connected. Check that the phone's music app opens a pushed `.m3u8`.
+- **Mood suggestions to adopt.** Decide which candidates from `mc discover` / `mc review` go into `moods.yaml`.
+- **v1 placeholders.** Remove the dead v1 placeholders at `MP3/Playlists/music-clusterer` in the old OneDrive folder; this needs the owner's OK.
+
+Scope decision: recommending songs outside the library is not part of this version.
 
 ## Global Constraints
 
 - Library: `~/Music/MP3`. It is read-only for the tool, except `Playlists/*.m3u8` that the tool owns.
 - Never read the content of a dataless file. Detect it with `os.stat(p).st_flags & 0x40000000` (SF_DATALESS).
 - No fallbacks. Any unanalysable file that is not in `ignore.txt` makes the command exit 1, after printing a report.
-- Library audio never leaves the machine. Only 30 s Deezer previews of candidates are downloaded.
+- Library audio never leaves the machine.
 - Sound-alike playlists: minimum 5 songs, disjoint (0% overlap).
 - Mood playlists:
   - a mood has at least 1 seed; with 2 or more seeds, members are the songs at or above the nearest-seed threshold, and a 1-seed mood takes the 15 songs nearest its seed;
   - cap of 40 members;
   - pairwise Jaccard ≤ 0.5 after resolution, otherwise fail and name the pair.
 - Model acceptance: at least 75% of held-out seeds rank in the top 20.
-- Recommendations: 10–15 per playlist. Report the real count when fewer pass. If fewer than 3 members resolve on Last.fm, write "not enough data".
 - Names: scene-level, never activity or basic-emotion labels ("Gym", "Happy", "Sad", "Workout").
 - Committed text states decisions and technical reasons only.
 - Secrets only live in `.env`, and `.env` is gitignored.
@@ -235,27 +235,6 @@
 - [ ] **Step 2: Run, implement, run.** Expected: FAIL, then PASS.
 - [ ] **Step 3: Commit** with `"feat: build writes local and phone playlists"`.
 
-### Task 9: `mc recommend`
-
-**Files:** Create `mc/recommend.py`. Test: `tests/test_recommend.py`, with HTTP mocked through `responses` or monkeypatch.
-
-**Interfaces:**
-- Consumes: `config.env("LASTFM_API_KEY")`, `Store`, `get_embedder`, `decode_middle` (used on the downloaded preview mp3).
-- Produces: `recommend(playlist: list[str], tracks: dict[str, Track], embs, embedder, threshold: float) -> RecResult(checked: list[Rec], unchecked: list[Rec], unresolved: list[str], status: str)`. Here `Rec(artist, title, votes: int, fit: float|None, preview_url: str|None)`, and `status` is `"ok"` or `"not enough data"`.
-- The fit is the cosine between the preview's middle embedding and the centroid of the playlist members' `middle` embeddings. The threshold is derived from the same middle representation, and the shift measurement goes into `docs/model-choice.md`.
-- In-library check: normalised `artist|title` (casefold, NFC, strip "feat." parts and brackets) against the tags of the library tracks.
-- Output: `data/recommendations.md`, plus a section in `review.html` (a re-render).
-
-- [ ] **Step 1: Write the failing tests.**
-  - `test_votes_aggregate_and_library_excluded`.
-  - `test_not_enough_data_below_three_resolved`.
-  - `test_unchecked_when_no_preview`: never in `checked`.
-  - `test_fit_filter_uses_threshold`.
-  - `test_deezer_failure_raises`: after 3 retries it raises with the URL.
-  - `test_missing_api_key_message`.
-- [ ] **Step 2: Run, implement, run.** Expected: FAIL, then PASS.
-- [ ] **Step 3: Commit** with `"feat: audio-checked recommendations"`.
-
 ### Task 10: End-to-end run and the deferred checks (controller)
 
 - [ ] **Step 1:** `uv run mc analyze`. Expected: exit 0.
@@ -263,8 +242,7 @@
 - [ ] **Step 3:** `uv run mc build`.
   - Expected: exit 0, 0% sound-alike overlap, and mood Jaccard ≤ 0.5. The counts are printed.
   - Then check on the phone that one pushed `.m3u8` opens in its music player and plays. Use adb to list `/sdcard/Music/Playlists`, and ask the user only if the check needs eyes on the screen.
-- [ ] **Step 4:** `uv run mc recommend`. Expected: `recommendations.md` with checked lists per playlist.
-- [ ] **Step 5:**
+- [ ] **Step 4:**
   - Remove the dead v1 placeholders at `MP3/Playlists/music-clusterer`, but only the dataless ones. Verify with stat first.
   - Update `README.md` (what it does, the commands, the naming step).
   - Commit, then push with `git -c credential.helper= -c credential.helper='!gh auth git-credential' push https://github.com/arturl95/music-clusterer.git main`.

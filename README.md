@@ -1,122 +1,98 @@
 # Music Clusterer
 
-Auto-analyze a music library by filename, extract metadata (genre, language, era, mood), and generate M3U playlists clustered by those categories.
+Builds playlists from how songs sound. Every song in the library is embedded locally with the CLAP music model; playlists come from those embeddings, not from filenames or tags. No library audio leaves the machine.
 
-## What It Does
+Two kinds of playlists:
 
-1. **Scans** a directory of audio files
-2. **Parses** filenames into artist/title (best-effort heuristic)
-3. **Analyzes** tracks with an LLM (OpenAI, Anthropic, or Google Vertex AI with optional Google Search grounding)
-4. **Clusters** tracks into playlists by language, genre, era, mood, energy, and decade
-5. **Exports** everything as standard `.m3u` playlist files
+- **Sound-alike groups.** Found automatically by density clustering (HDBSCAN) of the style vectors. Each group has 5 to 40 songs, and groups are disjoint: a song is in at most one. Songs that fit no dense group are left out; a group above 40 songs is split again.
+- **Mood playlists.** Defined by seed songs in `moods.yaml`. Members are the songs whose similarity to the seeds passes a threshold calibrated from the seeds themselves, capped at 40. Moods may overlap sound-alike groups, but mood pairs are reassigned so a contested song goes to the mood where it scores highest (a seed stays in its own mood); a pair that cannot be separated fails the build.
 
-## Features
+Recommending songs that are not in the library is out of scope for this version.
 
-- **Resumable**: SQLite database saves progress after every batch; safe to interrupt and restart
-- **Google Search grounding**: Vertex AI integration can search the web for accurate metadata on obscure tracks
-- **Batch processing**: Processes tracks in configurable batches to optimize API cost and latency
-- **Universal output**: M3U playlists work with VLC, iTunes, Finder, and virtually any music player
+## Requirements
 
-## Quick Start
-
-### 1. Install dependencies
+- macOS, Python 3.11, [uv](https://docs.astral.sh/uv/), ffmpeg and ffprobe on `PATH`
+- `adb` on `PATH` and the phone connected, for the phone push in `mc build`
+- Library: flat folder `~/Music/MP3` (`.mp3`, `.wma`, `.flac`, `.m4a`, ...). Playlists are written to `~/Music/MP3/Playlists`.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+uv sync
 ```
 
-### 2. Configure
+## CLAP model
 
-Copy `.env.example` to `.env` and fill in your API key:
+`mc analyze` needs the exported CLAP music model in `data/models/clap_music/` (git-ignored): `audio.onnx`, `text.onnx`, `tokenizer.json`. Export it once from the original LAION checkpoint:
 
 ```bash
-cp .env.example .env
+# download music_audioset_epoch_15_esc_90.14.pt from the CHECKPOINT_URL in the script
+uv run --script scripts/export_clap_onnx.py --checkpoint PATH/music_audioset_epoch_15_esc_90.14.pt
 ```
 
-Example `.env` for Google Vertex AI (recommended):
-```env
-LLM_PROVIDER=vertex
-VERTEX_API_KEY=your-key-here
-VERTEX_PROJECT=your-gcp-project
-VERTEX_LOCATION=global
-VERTEX_MODEL=gemini-2.5-flash
-VERTEX_ENABLE_SEARCH=true
-BATCH_SIZE=10
-RPM=15
+The script verifies the checkpoint's SHA-256, exports to ONNX in its own environment (it needs torch, which the project does not), and fails unless the ONNX graphs reproduce `laion_clap`'s own embeddings. Why CLAP was chosen: `docs/model-choice.md`.
+
+## Commands, in order
+
+Run with `uv run mc <command>`.
+
+1. **`mc scan`** (optional). Reports tracks, ignored files, dataless OneDrive placeholders and files with missing tags. Exits 1 if a dataless file is not in `ignore.txt`.
+2. **`mc analyze`**. Decodes 3 windows per song, embeds them and caches the result in `data/embeddings.db`. Incremental: only new or changed files are analysed. Prints per-file failures and exits 1 if any file failed or any dataless file is not listed in `ignore.txt`.
+3. **`mc discover`**. Proposes mood candidates and sound-alike groups and writes `data/candidates.json`. See "Mood suggestions" below.
+4. **Naming.** Write `data/names.json`, exactly one entry per candidate id in `candidates.json` (a missing or extra id fails `review`), each with string `name` and `line`:
+
+   ```json
+   {
+     "mood-1": {"name": "Rooftop at golden hour", "line": "Reggaeton and tropical pop.", "members_hash": "ef83f21cf119"},
+     "sound-1": {"name": "Corner of the block", "line": "Hard-hitting 2000s rap.", "members_hash": "0a4fdec..."}
+   }
+   ```
+
+   `members_hash` is copied from the candidate in `candidates.json` (first 12 hex characters of the SHA-1 of the sorted member filenames). It ties a name to an exact member list: if the library or the clustering changes, the hash changes and `review` and `build` fail until the name is redone. Names are scene-level, not activity or basic-emotion labels.
+5. **`mc review`**. Renders `data/review.html` from `candidates.json` and `names.json` and opens it. Fails if any candidate has no name or its `members_hash` differs. Approve moods here, then add them to `moods.yaml`.
+6. **`mc build`**. Builds all playlists, prints reassignments, songs with no phone path and per-playlist counts, writes `.m3u8` files into `~/Music/MP3/Playlists` and pushes the phone copies with adb. It fails if a sound-alike group has no name in `names.json`, a mood has no name or seeds, or two moods cannot be separated. `build` has no flag to skip the push, so the phone must be connected.
+
+### Playlist files
+
+- Local: `~/Music/MP3/Playlists/<name>.m3u8`, UTF-8, lines `../<filename>`. The tool records the files it wrote in `.mc-owned`, regenerates only those on each run, and refuses to overwrite a file it does not own.
+- Phone: absolute phone paths taken from `~/Desktop/MP3-recovery/matches.tsv` (columns `filename`, `phone_path`), pushed with `adb push` into `/sdcard/Music/Playlists`. Songs with no phone path are reported and left out of the phone copy only.
+
+## moods.yaml
+
+A list of moods. Each seed is the exact library filename (matched after Unicode NFC normalisation; no match or more than one match is an error; quote the string).
+
+```yaml
+- name: Aimless night drive
+  description: Optional free text.
+  seeds:
+    - "Vanic x Tove Styrke - Borderline.mp3"
+    - "Vanic X Machineheart - Circles.mp3"
+- name: Sunset terrace
+  seeds:
+    - "Betta Lemme - Bambola (Merk  Kremont Remix).mp3"
 ```
 
-Example `.env` for OpenAI:
-```env
-LLM_PROVIDER=openai
-OPENAI_API_KEY=sk-...
-OPENAI_MODEL=gpt-4o-mini
-BATCH_SIZE=10
-RPM=30
-```
+- A mood needs 1 or more seeds and a unique `name`.
+- With 2 or more seeds: members are the seeds plus library songs whose highest cosine to any seed is at or above the lowest leave-one-out seed-to-nearest-seed cosine, best first, at most 40.
+- With 1 seed: the 15 songs nearest that seed, seed included.
 
-Set your music directory:
+## Mood suggestions
+
+`mc discover` scores every song against a fixed list of atmosphere phrases (`ATMOSPHERE_PHRASES` in `mc/discover.py`) using CLAP's text tower. Scores are standardised per phrase and centred per song, so a song that is close to every phrase does not win them all. For each phrase, the 25 top-scoring songs form a candidate group.
+
+A candidate is kept only if:
+
+- its **cohesion** passes the gate: the mean pairwise style cosine of its members is at least the 85th percentile of all song-pair style cosines in the library, so a phrase that merely collects unrelated songs is dropped;
+- its Jaccard overlap with every existing mood, sound-alike group and already kept candidate is at most 0.5.
+
+At most 6 mood candidates are kept, strongest phrase first. Each candidate carries 5 example songs, aggregate descriptors and the top matching phrases for the naming and review steps. Nothing becomes a playlist until it is in `moods.yaml`.
+
+## Other files
+
+- `ignore.txt`: library filenames that are expected to be unanalysable (one per line); they are reported but do not fail a run.
+- `scripts/eval_models.py`: compares embedding models by held-out seed rank (see `docs/model-choice.md`).
+- `docs/specs`, `docs/plans`: design and implementation plan.
+
+## Tests
+
 ```bash
-export MUSIC_DIR="/path/to/your/music"
+uv run pytest
 ```
-
-### 3. Run
-
-```bash
-# Full pipeline: scan → analyze → generate playlists
-python main.py all
-
-# Or run steps individually:
-python main.py scan       # Scan directory and parse filenames
-python main.py analyze    # Run LLM analysis on unanalyzed tracks
-python main.py playlists  # Generate M3U playlists from analyzed tracks
-
-# Check progress:
-python main.py stats
-
-# Retry failed tracks:
-python main.py retry
-```
-
-Playlists are written to the `playlists/` directory.
-
-## Project Structure
-
-```
-.
-├── config.py           # Configuration (env vars, paths, tunables)
-├── database.py         # SQLite schema and CRUD operations
-├── scanner.py          # Directory scan + filename parser
-├── analyzer.py         # LLM batch analysis (OpenAI / Anthropic / Vertex AI)
-├── cluster.py          # M3U playlist generator
-├── main.py             # CLI entry point
-├── requirements.txt    # Python dependencies
-└── .env.example        # Example environment configuration
-```
-
-## Supported Audio Formats
-
-`.mp3`, `.m4a`, `.flac`, `.wav`, `.ogg`, `.wma`
-
-## Cost Estimate
-
-With **Google Vertex AI Gemini 2.5 Flash** + Google Search grounding:
-- ~1,000 tracks ≈ **$2–5 USD** total
-- Depends on batch size and how many search queries the model triggers
-
-With **OpenAI gpt-4o-mini**:
-- ~1,000 tracks ≈ **$3–8 USD** total
-
-## Tech Stack
-
-- Python 3.12+
-- SQLite (resumable persistence)
-- `requests` (Vertex AI REST API)
-- `openai` SDK (optional)
-- `tqdm` (progress indication)
-- `mutagen` (optional future ID3 support)
-
-## License
-
-MIT
