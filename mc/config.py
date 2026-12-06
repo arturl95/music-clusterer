@@ -1,7 +1,7 @@
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-LIBRARY = Path.home() / "Music/MP3"
+LIBRARY = Path.home() / "Desktop/MP3"
 DATA_DIR = REPO / "data"
 IGNORE_FILE = REPO / "ignore.txt"
 EMBEDDINGS_DB = DATA_DIR / "embeddings.db"

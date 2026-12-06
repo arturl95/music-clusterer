@@ -19,7 +19,7 @@
 
 ## Deferred — must be done before this is usable
 
-- **Real build: done locally.** `mc build --no-push` has written the 17 playlists into `~/Music/MP3/Playlists`.
+- **Real build: done locally.** `mc build --no-push` has written the 17 playlists into `~/Desktop/MP3/Playlists`.
 - **Phone push.** Not yet run; it needs the phone connected over adb. Check that the phone's music app opens a pushed `.m3u8`.
 - **Mood suggestions to adopt.** Decide which candidates from `mc discover` / `mc review` go into `moods.yaml`.
 - **v1 placeholders.** Remove the dead v1 placeholders at `MP3/Playlists/music-clusterer` in the old OneDrive folder. Deleting files outside the library requires explicit approval first.
@@ -28,7 +28,7 @@ Scope decision: recommending songs outside the library is not part of this versi
 
 ## Global Constraints
 
-- Library: `~/Music/MP3`. It is read-only for the tool, except `Playlists/*.m3u8` that the tool owns and the `Playlists/.mc-owned` manifest that records them.
+- Library: `~/Desktop/MP3`. It is read-only for the tool, except `Playlists/*.m3u8` that the tool owns and the `Playlists/.mc-owned` manifest that records them.
 - Never read the content of a dataless file. Detect it with `os.stat(p).st_flags & 0x40000000` (SF_DATALESS).
 - No fallbacks. Any unanalysable file that is not in `ignore.txt` makes the command exit 1, after printing a report.
 - Library audio never leaves the machine.

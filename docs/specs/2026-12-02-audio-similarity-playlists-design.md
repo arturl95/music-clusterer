@@ -2,7 +2,7 @@
 
 ## Deferred — must be done before this is usable
 
-- **Real build: done locally.** `mc build --no-push` has written the 17 playlists into `~/Music/MP3/Playlists`.
+- **Real build: done locally.** `mc build --no-push` has written the 17 playlists into `~/Desktop/MP3/Playlists`.
 - **Phone push.** Not yet run; it needs the phone connected over adb. Confirm the phone's music player opens a pushed `.m3u8` (format, absolute phone paths, Unicode filenames).
 - **Mood suggestions to adopt.** `mc discover` and `mc review` produce mood candidates. Which ones go into `moods.yaml` as seeded moods is still undecided. Only moods in `moods.yaml` become playlists.
 - **v1 placeholders.** `MP3/Playlists/music-clusterer` in the old OneDrive folder holds only dead v1 placeholders. Remove them once v2 lives in its new location. Deleting files outside the library requires explicit approval first.
@@ -50,7 +50,7 @@ Scope decision: recommending new songs that are not in the library is out of sco
 ## Constraints
 
 - Machine: macOS, `uname -m` = x86_64 (it may be Intel or Rosetta; check). Assume no GPU acceleration. The full-library analysis should finish in a few hours at most on CPU, and incremental runs should take minutes.
-- Library: one flat folder `~/Music/MP3` of about 1,400 files: mostly mp3, plus a few wma, flac and m4a.
+- Library: one flat folder `~/Desktop/MP3` of about 1,400 files: mostly mp3, plus a few wma, flac and m4a.
   - Names follow `Artist - Title.ext`, and some contain Cyrillic or CJK characters.
   - Some are YouTube rips with talking or silent intros.
   - The folder holds real local files outside OneDrive. Inside the OneDrive mount the File Provider evicted files to dataless placeholders while they were being analysed, so the library was moved out of it. The 25 lost songs are not in the folder.
